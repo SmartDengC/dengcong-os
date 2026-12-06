@@ -1,0 +1,12 @@
+id: DEC-0001
+status: confirmed_decision
+date: '2026-12-06'
+context: DengCong OS 核心开发语言
+options: [Java, Python]
+selected: Python
+source: 用户在项目讨论中明确选择 Python
+outcome: null
+candidate_rule:
+  status: pending_review
+  principle: 在以 Agent 学习为目标的项目中，可优先评估 Python 生态
+  note: 仅为候选推论，不替换现有 Java 主力语言偏好或工具复用原则
