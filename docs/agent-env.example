@@ -1,0 +1,6 @@
+# Append to your existing .env, never commit real credentials.
+DENGCONG_LLM_URL='https://your-model-provider.example/v1/chat/completions'
+DENGCONG_LLM_API_KEY='replace-locally'
+DENGCONG_LLM_MODEL='replace-with-model-id'
+# Opt in only when you authorize the trusted model to receive selected personal evidence.
+DENGCONG_ENABLE_MODEL_CONTEXT=0

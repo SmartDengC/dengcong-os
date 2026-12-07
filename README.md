@@ -1,3 +1,7 @@
+# V0.3 增量：SuperMew 接入准备
+
+[阅读 SuperMew 接入与验收说明](docs/supermew-v0.3.md)。旧数据库与 MCP 配置保持不变。
+
 # DengCong OS — 0.2 长期记忆（远程 PostgreSQL 版）
 
 本地认知 MCP 原型，新增长期记忆；反馈写入默认关闭。保留独立 Skill 仓库，不将个人信息复制到应用源码。当前只读旧 Skill 章节，旧资料未经逐条本人复核；搜索是关键词匹配，不是语义检索。Git commit 与文件哈希同时返回，若 matches_git_commit 为 false，不应把工作区内容当作已提交版本。
@@ -40,7 +44,7 @@ stdio 服务等待客户端通过标准输入输出发送 MCP 消息，不是 We
 
 认知工具：get_profile、search_cognition、get_cognition_version。新增记忆工具见下方。仅连接本人信任的本地客户端；不要把私有认知暴露到远程服务。查询结果可能包含个人信息，客户端可能将其发送给模型服务。后续远程部署需鉴权、授权、HTTPS 和字段级公开范围控制。
 
-已确认决策记录在 docs/decision-0001.yaml，候选规则未经审批。知识库适配器仅定义接口；SuperMew API 未验证。memory 已实现基础持久化与查询，agent、evolution 仍为目录骨架；后续实现 LangGraph、认知审核及 Git 写入。未实现 FastAPI 或远程 MCP。使用官方 MCP SDK v2 文档：https://py.sdk.modelcontextprotocol.io/ 。
+已确认决策记录在 docs/decision-0001.yaml，候选规则未经审批。V0.3 已实现 SuperMew HTTP 适配器和 search_knowledge；线上 API 契约及实际连接未验证。参见 [SuperMew 接入说明](docs/supermew-v0.3.md)。memory 已实现基础持久化与查询，agent、evolution 仍为目录骨架；后续实现 LangGraph、认知审核及 Git 写入。未实现 FastAPI 或远程 MCP。使用官方 MCP SDK v2 文档：https://py.sdk.modelcontextprotocol.io/ 。
 
 ## 0.2 升级：长期记忆（PostgreSQL + SQLAlchemy）
 

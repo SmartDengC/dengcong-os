@@ -1,0 +1,4 @@
+# Append to existing .env only after verifying the remote endpoint contract.
+SUPERMEW_RETRIEVE_URL='https://your-domain.example/api/v1/knowledge/retrieve'
+SUPERMEW_TOKEN='replace-locally'
+SUPERMEW_KNOWLEDGE_BASE_ID='replace-locally'
