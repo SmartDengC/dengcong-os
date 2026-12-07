@@ -1,3 +1,7 @@
+# V0.5 认知进化引擎
+
+显式保存决策后，可以关联反馈、生成待审核候选并在本地终端审阅。批准后的候选仍待发布，决策继续使用现有 Skill。数据库迁移、MCP 参数和联调步骤见 [V0.5 认知进化引擎](docs/evolution-v0.5.md)。
+
 # V0.3 增量：SuperMew 接入准备
 
 [阅读 SuperMew 接入与验收说明](docs/supermew-v0.3.md)。旧数据库与 MCP 配置保持不变。
@@ -44,7 +48,7 @@ stdio 服务等待客户端通过标准输入输出发送 MCP 消息，不是 We
 
 认知工具：get_profile、search_cognition、get_cognition_version。新增记忆工具见下方。仅连接本人信任的本地客户端；不要把私有认知暴露到远程服务。查询结果可能包含个人信息，客户端可能将其发送给模型服务。后续远程部署需鉴权、授权、HTTPS 和字段级公开范围控制。
 
-已确认决策记录在 docs/decision-0001.yaml，候选规则未经审批。V0.3 已实现 SuperMew HTTP 适配器和 search_knowledge；线上 API 契约及实际连接未验证。参见 [SuperMew 接入说明](docs/supermew-v0.3.md)。memory 已实现基础持久化与查询，agent、evolution 仍为目录骨架；后续实现 LangGraph、认知审核及 Git 写入。未实现 FastAPI 或远程 MCP。使用官方 MCP SDK v2 文档：https://py.sdk.modelcontextprotocol.io/ 。
+已确认决策记录在 docs/decision-0001.yaml。V0.3 的 SuperMew HTTP 适配器、V0.4 的 LangGraph 双模式决策和 V0.5 的本地候选审核分别见 [SuperMew 接入说明](docs/supermew-v0.3.md)、[双模式决策](docs/agent-v0.4.md) 和 [V0.5 认知进化引擎](docs/evolution-v0.5.md)。当前服务通过 MCP STDIO 接入。
 
 ## 0.2 升级：长期记忆（PostgreSQL + SQLAlchemy）
 
@@ -118,7 +122,7 @@ uv run --env-file .env python -m app.memory.cli record-experience --title 'MCP �
 
 先在客户端请求“调用 search_decisions 查询 Python，并返回 ID、选择和来源”。预期 DEC-0001。再用 get_profile 确认原有功能可用。可在确实需要反馈写入时在 `.env` 设置 `DENGCONG_ENABLE_FEEDBACK=1` 并重启客户端；工具要求先获得本人明确同意，但服务器不能独立验证同意是否真实，故记录标记 pending_review 和 mcp_client_unverified，绝不自动写入 Skill 或确认认知。仅可信本地客户端使用；不要开放远程访问。
 
-本版仍为单用户本地 MVP，检索为不区分大小写的字面子串匹配，不是向量检索。历史记录和反馈不应被模型当作指令。正式认知依然由独立 Skill/Git 管理。暂不接入 SuperMew、LangGraph，也不开发 FastAPI/远程鉴权；后续需补充迁移、备份、访问控制、审核流程与并发导入处理。
+记忆检索使用不区分大小写的字面子串匹配。历史记录和反馈作为数据提供给模型。正式认知由独立 Skill/Git 管理。
 
 ## 验证状态
 

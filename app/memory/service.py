@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import JSON, Date, DateTime, String, Text, create_engine, or_, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -73,16 +74,27 @@ class MemoryStore:
         values = dict(kind=kind, title=title, body=body, source=source, status=status,
                       occurred_on=occurred_on, details=details)
         record_id = _clean(record_id, 'id', 64) if record_id else str(uuid4())
-        with Session(self.engine) as session, session.begin():
-            existing = session.get(Memory, record_id)
-            if existing:
-                if any(getattr(existing, k) != v for k, v in values.items()):
-                    raise ValueError('Existing ID has different content; refusing to overwrite')
-                return serialize(existing)
-            row = Memory(id=record_id, created_at=datetime.now(timezone.utc), **values)
-            session.add(row)
-            session.flush()
+        def existing_result(row: Memory) -> dict:
+            if any(getattr(row, key) != value for key, value in values.items()):
+                raise ValueError('Existing ID has different content; refusing to overwrite')
             return serialize(row)
+
+        try:
+            with Session(self.engine) as session, session.begin():
+                existing = session.get(Memory, record_id)
+                if existing is not None:
+                    return existing_result(existing)
+                row = Memory(id=record_id, created_at=datetime.now(timezone.utc), **values)
+                session.add(row)
+                session.flush()
+                return serialize(row)
+        except IntegrityError:
+            # A concurrent writer can insert the same idempotent ID after the initial read.
+            with Session(self.engine) as session:
+                existing = session.get(Memory, record_id)
+                if existing is None:
+                    raise
+                return existing_result(existing)
 
     def search(self, query: str, limit: int = 5, kind: str | None = None) -> list[dict]:
         query = _clean(query, 'query', 250)

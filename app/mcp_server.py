@@ -1,19 +1,38 @@
 """Local MCP adapter with optional feedback writes. Only attach to trusted clients."""
+import asyncio
 import os
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from app.agent.graph import decide
 from app.agent.service import ChatModel, Mode, Request
 from app.cognition.service import load_skill, search_sections
+from app.evolution.graph import propose
+from app.evolution.models import ProposalStatus
+from app.evolution.service import (
+    checked_id, configured_store, current_snapshot, record_evolution_feedback, require_evolution,
+    save_decision,
+)
+from app.evolution.store import EvolutionError
 
 from app.memory.service import MemoryStore, configured_engine
 from app.knowledge.supermew import SuperMewProvider
 
 mcp = MCPServer("DengCong OS")
+
+
+@contextmanager
+def _evolution_errors():
+    try:
+        yield
+    except EvolutionError as error:
+        raise ToolError(str(error)) from None
+
 
 def snapshot():
     path = os.environ.get("DENGCONG_SKILL_PATH")
@@ -50,10 +69,24 @@ def search_decisions(query: str, limit: int = 5) -> dict:
     return {"matches": MemoryStore(configured_engine()).search(query, limit, kind="decision")}
 
 @mcp.tool()
-def record_feedback(title: str, feedback: str, occurred_on: str) -> dict:
+def record_feedback(
+    title: str, feedback: str, occurred_on: str, run_id: str | None = None,
+    feedback_type: str | None = None, request_id: str | None = None,
+) -> dict:
     """Append unreviewed feedback only after explicit user approval; never modify Skill or confirmed cognition."""
     if os.environ.get("DENGCONG_ENABLE_FEEDBACK") != "1":
         raise ValueError("Feedback writes disabled; owner must enable them explicitly")
+    if any(value is not None for value in (run_id, feedback_type, request_id)):
+        with _evolution_errors():
+            require_evolution()
+            try:
+                feedback_date = date.fromisoformat(occurred_on)
+            except ValueError:
+                raise EvolutionError("occurred_on must be an ISO calendar date") from None
+            return record_evolution_feedback(
+                configured_store(), title=title, feedback=feedback, occurred_on=feedback_date,
+                run_id=run_id, feedback_type=feedback_type, request_id=request_id,
+            )
     return MemoryStore(configured_engine()).add(kind="feedback", title=title, body=feedback,
         source="mcp_client_unverified", occurred_on=date.fromisoformat(occurred_on))
 
@@ -66,31 +99,68 @@ async def search_knowledge(query: str, top_k: int = 5) -> dict:
 
 
 async def _run_decision(
-    question: str, keywords: list[str] | None, include_knowledge: bool, mode: Mode,
+    question: str, keywords: list[str] | None, include_knowledge: bool, mode: Mode, save_run: bool,
 ) -> dict[str, Any]:
-    request = Request(
-        question=question,
-        mode=mode,
-        keywords=keywords or [],
-        include_knowledge=include_knowledge,
-    )
-    return await decide(request, ChatModel.from_env())
+    with _evolution_errors():
+        if save_run:
+            require_evolution()
+        try:
+            request = Request(
+                question=question, mode=mode, keywords=keywords or [], include_knowledge=include_knowledge,
+            )
+            result = await decide(request, ChatModel.from_env())
+        except (RuntimeError, ValueError):
+            if not save_run:
+                raise
+            raise EvolutionError("Decision workflow or model unavailable") from None
+        if not save_run:
+            return result
+        run_id = await asyncio.to_thread(save_decision, configured_store(), request, result)
+        return {**result, "run_id": run_id}
 
 
 @mcp.tool()
 async def assist_decision(
     question: str, keywords: list[str] | None = None, include_knowledge: bool = True,
+    save_run: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate a decision and return the recommendation, supporting evidence, and uncertainty."""
-    return await _run_decision(question, keywords, include_knowledge, mode="assistant")
+    """Evaluate a decision with evidence and uncertainty. Save only when the user explicitly asks."""
+    return await _run_decision(question, keywords, include_knowledge, mode="assistant", save_run=save_run)
 
 
 @mcp.tool()
 async def simulate_decision(
     question: str, keywords: list[str] | None = None, include_knowledge: bool = True,
+    save_run: bool = False,
 ) -> dict[str, Any]:
-    """Simulate a possible decision by the user and return the judgment, evidence, and uncertainty."""
-    return await _run_decision(question, keywords, include_knowledge, mode="twin")
+    """Simulate a possible decision with evidence and uncertainty. Save only when explicitly requested."""
+    return await _run_decision(question, keywords, include_knowledge, mode="twin", save_run=save_run)
+
+
+@mcp.tool()
+async def propose_cognition_update(feedback_id: str) -> dict[str, Any]:
+    """Analyze selected feedback and save at most one ineffective, pending cognition proposal."""
+    with _evolution_errors():
+        require_evolution()
+        try:
+            model = ChatModel.from_env()
+        except ValueError:
+            raise EvolutionError("Evolution model unavailable; check model configuration and authorization") from None
+        return await propose(feedback_id, configured_store(), model, current_snapshot)
+
+
+@mcp.tool()
+def list_cognition_proposals(status: ProposalStatus | None = None, limit: int = 10) -> dict[str, Any]:
+    """List stored cognition proposals, optionally filtering by review status, with a limit of 50."""
+    with _evolution_errors():
+        return {"proposals": configured_store().list_proposals(status, limit)}
+
+
+@mcp.tool()
+def get_cognition_proposal(proposal_id: str) -> dict[str, Any]:
+    """Read one cognition proposal with evidence, baseline version, and local review history."""
+    with _evolution_errors():
+        return configured_store().get_proposal(checked_id(proposal_id, "proposal_id"))
 
 
 def main():

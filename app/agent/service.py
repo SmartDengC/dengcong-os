@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
+import ipaddress
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -107,8 +108,14 @@ class ChatModel:
         url = urlsplit(endpoint)
         if not url.hostname or url.username or url.password or url.query or url.fragment or not url.path.endswith('/chat/completions'):
             raise ValueError('Configure full DENGCONG_LLM_URL ending in /chat/completions')
-        if url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in {'localhost','127.0.0.1','::1'}):
-            raise ValueError('LLM endpoint must use HTTPS or loopback HTTP')
+        is_private = False
+        try:
+            is_private = url.hostname and ipaddress.ip_address(url.hostname).is_private
+        except ValueError:
+            pass
+        if url.scheme != 'https' and not (url.scheme == 'http' and (url.hostname in {'localhost','127.0.0.1','::1'} or is_private)):
+            if os.getenv('DENGCONG_ALLOW_HTTP') != '1':
+                raise ValueError('LLM endpoint must use HTTPS, loopback HTTP, or private HTTP; set DENGCONG_ALLOW_HTTP=1 to allow other HTTP')
         if not key.strip() or not model.strip():
             raise ValueError('Configure DENGCONG_LLM_API_KEY and DENGCONG_LLM_MODEL')
         self.endpoint, self.key, self.model, self.transport = endpoint, key, model, transport
@@ -138,8 +145,11 @@ def prompt(mode: Mode) -> str:
 
 
 def validate_answer(raw: str, sources: dict[str, SourceResult], mode: Mode) -> Judgment:
+    import re as _re
+    cleaned = _re.sub(r'^\s*```(?:json)?\s*', '', raw.strip())
+    cleaned = _re.sub(r'\s*```\s*$', '', cleaned).strip()
     try:
-        result = Judgment.model_validate_json(raw)
+        result = Judgment.model_validate_json(cleaned)
     except ValidationError:
         raise RuntimeError('Decision model did not return the required JSON schema') from None
     allowed = {e.id for s in sources.values() for e in s.items}
