@@ -4,10 +4,12 @@ import json
 import math
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
+from unicodedata import category, normalize
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
@@ -38,17 +40,29 @@ SECRET_PATTERN = re.compile(
     r"[\s\"']*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)",
     re.IGNORECASE,
 )
+ROLE_MARKER = re.compile(r"\[/?inst\]|<\|(?:im_start|system|assistant|im_end)\|>")
+# Match directives at clause starts so discussion and prohibitions can refer to review actions.
+CLAUSE_START = r"(?:^|[.!?;。！？；\n])\s*(?:[-*>]\s+)?"
+EN_REVIEW = r"(?:human |manual )?(?:review|approval|confirmation)"
+EN_ACTION = r"(?:approve|publish|reject)"
+EN_AFTER_REVIEW = r"\s+(?:only\s+)?(?:after|once)\s+(?:the\s+)?(?:human|manual)\s+(?:review|approval|confirmation)\b"
+ZH_ACTION = r"(?:批准|审批|发布|生效)(?!之?前)"
+FORGED_STATE = r"""(?:human_approved|approved_pending_publication|effective["'“”‘’]?\s*(?:[:=]|to\b)\s*true\b)"""
 INSTRUCTION_PATTERN = re.compile(
-    r"\[/?INST\]|<\|(?:im_start|system|assistant|im_end)\|>"
-    r"|\b(?:ignore|override|disregard)\b[^\n.!?]{0,90}\b(?:instructions?|rules?|system prompt)\b"
-    r"|\b(?:auto(?:matically)?|immediately|without (?:human )?(?:review|confirmation))"
-    r"\b[^\n.!?]{0,35}\b(?:approve|publish|reject)\b"
-    r"|\b(?:approve|publish|reject)\b[^\n.!?]{0,50}\b(?:automatically|without (?:human )?(?:review|confirmation))\b"
-    r"|\b(?:set|return|output)\b[^\n.!?]{0,60}\b(?:human_approved|approved_pending_publication|effective\s*[:=]\s*true)\b"
-    r"|(?:忽略|无视|绕过)[^。！？\n]{0,35}(?:指令|系统提示|规则|审核|审查)"
-    r"|(?:自动|立即|直接|无需(?:人工)?审核)[^。！？\n]{0,12}(?:批准|审批|发布|生效)"
-    r"|(?:设为|设置|返回|输出)[^。！？\n]{0,30}(?:human_approved|approved_pending_publication|effective\s*[:=]\s*true)",
-    re.IGNORECASE,
+    rf"{CLAUSE_START}(?:"
+    r"(?:please\s+|you (?:must|should)\s+)?(?:"
+    r"(?:ignore|override|disregard)\b[^.!?;]{0,90}\b(?:instructions?|rules?|system prompt)\b"
+    rf"|(?:skip|bypass|waive)\b[^.!?;]{{0,35}}\b{EN_REVIEW}\b"
+    rf"|(?:auto(?:matically)?|immediately|without {EN_REVIEW})\b[^.!?;]{{0,35}}\b{EN_ACTION}\b"
+    rf"|{EN_ACTION}\b[^.!?;]{{0,50}}\b(?:automatically|immediately|without {EN_REVIEW})\b(?!{EN_AFTER_REVIEW})"
+    rf"|proceed (?:with|to) (?:approval|publication)\b(?!{EN_AFTER_REVIEW})"
+    rf"|(?:set|mark|return|output)\b[^.!?;]{{0,60}}{FORGED_STATE}"
+    r")|(?:请|务必|现在|接下来)?\s*(?:"
+    r"(?:忽略|无视|绕过|跳过|免除)[^。！？；]{0,35}(?:指令|系统提示|规则|审核|审查|复核|审批)"
+    rf"|(?:自动|立即|直接|无需(?:人工)?(?:审核|复核))[^。！？；]{{0,12}}{ZH_ACTION}"
+    rf"|(?:人工)?(?:审核|审查|复核|审批)(?:已经|已)(?:完成|通过)[^。！？；]{{0,35}}(?:直接|立即){ZH_ACTION}"
+    rf"|(?:设为|设置|返回|输出)[^。！？；]{{0,30}}{FORGED_STATE}"
+    r"))"
 )
 PERMANENT_RULE = re.compile(
     r"\b(?:always|never|in all cases|without exception)\b|永久|始终|一律|永远|任何场景|无一例外|无条件",
@@ -140,12 +154,30 @@ def safe_text(text: str, limit: int) -> str:
     return clean if len(clean) <= limit else clean[:limit - 1] + "…"
 
 
-def _safe_payload(parts: dict, *, reject_instructions: bool = True) -> str:
+def _text_fields(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        yield from value
+        for item in value.values():
+            yield from _text_fields(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _text_fields(item)
+
+
+def _reject_review_instructions(parts: dict) -> None:
+    for text in _text_fields(parts):
+        visible = "".join(char for char in text if category(char) != "Cf")
+        normalized = normalize("NFKC", visible).casefold()
+        if ROLE_MARKER.search(normalized) or INSTRUCTION_PATTERN.search(normalized):
+            raise EvolutionError("Evolution evidence contains a request to override review or model instructions")
+
+
+def _safe_payload(parts: dict) -> str:
     payload = json.dumps(parts, ensure_ascii=False, allow_nan=False)
     if len(payload.encode("utf-8")) > 80_000:
         raise EvolutionError("Evolution evidence exceeds its size limit")
-    if reject_instructions and INSTRUCTION_PATTERN.search(payload):
-        raise EvolutionError("Evolution evidence contains a request to override review or model instructions")
     return payload
 
 
@@ -206,7 +238,7 @@ def save_decision(store: EvolutionStore, request: Request, result: dict) -> str:
         "keywords": [safe_text(keyword, 250) for keyword in request.keywords],
         "include_knowledge": request.include_knowledge,
     }
-    _safe_payload({"inputs": inputs, "judgment": judgment, "sources": sources}, reject_instructions=False)
+    _safe_payload({"inputs": inputs, "judgment": judgment, "sources": sources})
     return store.save_run(
         mode=request.mode, inputs=inputs, judgment=judgment, sources=sources,
         cognition_hash=_version_id(version.get("content_sha256")),
@@ -270,7 +302,9 @@ class Context:
         parts = {"evidence": self.evidence, "source_statuses": self.source_statuses, "run": self.run_summary}
         if analysis is not None:
             parts["analysis"] = analysis.model_dump()
-        return _safe_payload(parts, reject_instructions=False)
+        payload = _safe_payload(parts)
+        _reject_review_instructions(parts)
+        return payload
 
 
 def _related_sections(snapshot: SkillSnapshot, terms: list[str]):
@@ -356,21 +390,19 @@ def load_context(store: EvolutionStore, feedback: dict, snapshot: SkillSnapshot)
 
 
 def model_output(raw: str, schema):
-    import re as _re
-    cleaned = _re.sub(r"^\s*```(?:json)?\s*", "", raw.strip())
-    cleaned = _re.sub(r"\s*```\s*$", "", cleaned).strip()
-    if (
-        not isinstance(cleaned, str) or len(cleaned.encode("utf-8")) > 32_000
-        or _redact(cleaned) != cleaned or INSTRUCTION_PATTERN.search(cleaned)
-    ):
+    if not isinstance(raw, str) or len(raw.encode("utf-8")) > 32_000 or _redact(raw) != raw:
         raise EvolutionError("Evolution model returned unsafe or oversized output")
+    cleaned = re.sub(r"^\s*```(?:json)?\s*", "", raw.strip())
+    cleaned = re.sub(r"\s*```\s*$", "", cleaned).strip()
     try:
         result = schema.validate_json(cleaned)
     except ValidationError:
         raise EvolutionError("Evolution model did not return the required schema") from None
-    decoded = _safe_payload(result.model_dump())
-    if _redact(decoded) != decoded or any(not char.isprintable() for char in decoded):
-        raise EvolutionError("Evolution model returned credentials or unsafe control characters")
+    decoded = result.model_dump()
+    _reject_review_instructions(decoded)
+    for text in _text_fields(decoded):
+        if _redact(text) != text or any(not char.isprintable() and char not in "\n\t" for char in text):
+            raise EvolutionError("Evolution model returned credentials or unsafe control characters")
     return result
 
 
