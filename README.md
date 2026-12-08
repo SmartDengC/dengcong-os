@@ -1,129 +1,95 @@
-# V0.5 认知进化引擎
+# DengCong OS
 
-显式保存决策后，可以关联反馈、生成待审核候选并在本地终端审阅。批准后的候选仍待发布，决策继续使用现有 Skill。数据库迁移、MCP 参数和联调步骤见 [V0.5 认知进化引擎](docs/evolution-v0.5.md)。
+DengCong OS 是运行在本地的个人认知与决策 MCP 服务。客户端可以读取独立 Skill 仓库中的认知资料、查询 PostgreSQL 中的长期记忆，并按需连接 SuperMew 知识库和模型服务来辅助或模拟决策。个人认知资料由独立的 Skill 仓库和 Git 管理。
 
-# V0.3 增量：SuperMew 接入准备
+决策可以按用户要求保存，保存后可关联反馈并生成认知更新候选。候选通过本地 CLI 审核，批准后进入待发布状态。决策仍以当前 Skill 和已有历史记录为依据。
 
-[阅读 SuperMew 接入与验收说明](docs/supermew-v0.3.md)。旧数据库与 MCP 配置保持不变。
+## 本地启动
 
-# DengCong OS — 0.2 长期记忆（远程 PostgreSQL 版）
-
-本地认知 MCP 原型，新增长期记忆；反馈写入默认关闭。保留独立 Skill 仓库，不将个人信息复制到应用源码。当前只读旧 Skill 章节，旧资料未经逐条本人复核；搜索是关键词匹配，不是语义检索。Git commit 与文件哈希同时返回，若 matches_git_commit 为 false，不应把工作区内容当作已提交版本。
-
-## 本地启动（macOS/Linux，uv）
-
-在解压后的 `dengcong-os` 项目根目录执行。需要已安装 uv（`uv --version`）。项目默认使用 Python 3.11（与原有 `requires-python = ">=3.11"` 一致），由 `.python-version` 管理。
+在 macOS 或 Linux 上安装 uv，然后在项目根目录执行。项目通过 `.python-version` 默认使用 Python 3.11。
 
 ```bash
-# 如已克隆 Skill，跳过此命令
+# 已有本地 Skill 时跳过克隆
 git clone https://github.com/SmartDengC/dengcong-skill.git ../dengcong-skill
 
 uv python install 3.11
-uv sync
+uv sync --locked
 cp -n .env.example .env
 chmod 600 .env
-# 编辑 .env，填写实际数据库 URL 和 Skill 绝对路径
-uv run python -m pytest -q
-uv run --env-file .env python -m app.mcp_server
 ```
 
-`uv sync` 会自动创建并维护项目 `.venv`，安装运行依赖及默认 `dev` 依赖组，并在首次成功解析时生成 `uv.lock`。无需手动创建或激活虚拟环境。若已有其他路径的 Skill，直接在 `.env` 中将 `DENGCONG_SKILL_PATH` 设为其实际绝对路径。若要调整 Python 小版本，可执行 `uv python pin 3.12`（示例，仍须满足项目版本约束）后重新 `uv sync`。
+在本地编辑 `.env`。将 `DENGCONG_SKILL_PATH` 设为实际的 `SKILL.md` 绝对路径。使用记忆或候选工具时，还需设置 `DENGCONG_DATABASE_URL` 并初始化对应的表。SuperMew 和模型服务的配置见下方的功能文档。请将凭据保存在本地 `.env` 中。
 
-成功生成 `uv.lock` 后，将其与 `.python-version`、`pyproject.toml` 一并纳入 Git；其他机器或 CI 可用 `uv sync --locked` 同步。新增运行依赖用 `uv add 包名`，开发依赖用 `uv add --dev 包名`，移除依赖用 `uv remove 包名`（开发依赖加 `--dev`）。不要提交 `.venv`。
+### 初始化长期记忆
 
-stdio 服务等待客户端通过标准输入输出发送 MCP 消息，不是 Web 页面。支持 stdio 的客户端可以这样配置（请替换所有绝对路径；`command -v uv` 可查找 uv 路径）：
+可以使用已有的远程 PostgreSQL。为 DengCong OS 准备独立数据库和专用非超级用户，并授予目标 schema 所需的建表和读写权限。`.env.example` 提供了 `sslmode=verify-full` 和 CA 证书路径示例，直连时按数据库服务商要求配置 TLS，并对连接串中的密码特殊字符做 URL 编码。
+
+```bash
+uv run --env-file .env python -m app.memory.cli check
+uv run --env-file .env python -m app.memory.cli init
+
+# 可选：导入示例决策并验证搜索
+uv run --env-file .env python -m app.memory.cli import-decision docs/decision-0001.yaml
+uv run --env-file .env python -m app.memory.cli search Python --kind decision
+```
+
+`check` 只检查连接，`init` 用于创建基础记忆表。导入后搜索 `Python` 应命中 `DEC-0001`。同一记录可以重复导入，同 ID 的不同内容会报错。使用决策保存或候选功能前，按 [V0.5 认知进化说明](docs/evolution-v0.5.md) 备份数据库并初始化相关表。
+
+### 接入 MCP 客户端
+
+服务使用 STDIO，通常由可信的本地 MCP 客户端启动。将示例中的 uv、项目和 `.env` 路径替换为实际绝对路径，可用 `command -v uv` 查找 uv。
 
 ```json
 {
   "mcpServers": {
     "dengcong-os": {
       "command": "/absolute/path/to/uv",
-      "args": ["--directory", "/absolute/path/dengcong-os", "run", "--locked", "--env-file", "/absolute/path/dengcong-os/.env", "python", "-m", "app.mcp_server"]
+      "args": [
+        "--directory", "/absolute/path/dengcong-os",
+        "run", "--locked",
+        "--env-file", "/absolute/path/dengcong-os/.env",
+        "dengcong-mcp"
+      ]
     }
   }
 }
 ```
 
-配置客户端前，请先在项目目录成功运行 `uv sync` 生成锁文件。也可用 `uv run --env-file .env dengcong-mcp` 启动同一个入口。
+修改配置后重启客户端，可先调用 `get_cognition_version` 检查 Skill 是否可读。若需在终端手动启动，可执行 `uv run --locked --env-file .env dengcong-mcp`，进程会等待客户端通过标准输入发送 MCP 消息。
 
-认知工具：get_profile、search_cognition、get_cognition_version。新增记忆工具见下方。仅连接本人信任的本地客户端；不要把私有认知暴露到远程服务。查询结果可能包含个人信息，客户端可能将其发送给模型服务。后续远程部署需鉴权、授权、HTTPS 和字段级公开范围控制。
+## MCP 工具
 
-已确认决策记录在 docs/decision-0001.yaml。V0.3 的 SuperMew HTTP 适配器、V0.4 的 LangGraph 双模式决策和 V0.5 的本地候选审核分别见 [SuperMew 接入说明](docs/supermew-v0.3.md)、[双模式决策](docs/agent-v0.4.md) 和 [V0.5 认知进化引擎](docs/evolution-v0.5.md)。当前服务通过 MCP STDIO 接入。
+以下 12 个工具由本仓库的 [MCP 服务](app/mcp_server.py) 注册。
 
-## 0.2 升级：长期记忆（PostgreSQL + SQLAlchemy）
+| 工具 | 用途与使用条件 |
+| --- | --- |
+| `get_profile` | 读取本地 Skill 的身份卡和来源信息。身份卡为旧资料，尚未逐条复核。 |
+| `search_cognition` | 按空格分隔的关键词匹配本地 Skill 章节，返回命中内容和来源哈希。 |
+| `get_cognition_version` | 返回 Skill 的内容哈希、Git 提交及工作区内容是否与该提交匹配。 |
+| `search_memory` | 按文字查询长期记忆，包括经历、已确认的历史决策和待审核反馈。 |
+| `search_decisions` | 按文字查询已确认的历史决策，供回顾当时的选择。 |
+| `record_feedback` | 用户明确同意后写入待审核反馈，可关联已保存的决策运行。需启用 `DENGCONG_ENABLE_FEEDBACK=1`，传入进化相关的可选参数时还需启用 `DENGCONG_ENABLE_EVOLUTION=1`。 |
+| `search_knowledge` | 从已配置的 SuperMew 知识库检索相关文档片段，作为参考证据。 |
+| `assist_decision` | 汇总相关证据，分析备选方案、风险与不确定性，给出辅助决策建议。 |
+| `simulate_decision` | 根据可用证据模拟用户可能作出的选择，并说明理由与不确定性。 |
+| `propose_cognition_update` | 分析指定反馈。证据支持变更时，生成或复用一条待审核候选。需启用进化写入和模型调用。 |
+| `list_cognition_proposals` | 查看已保存的候选，可按审核状态筛选。 |
+| `get_cognition_proposal` | 按 ID 查看候选正文、证据、基准 Skill 版本及本地审核记录。 |
 
-先备份或提交本地修改，再合并 0.2 的变更，不要覆盖自己的 Skill 或 `.env`。本版继续使用原有 MCP SDK 版本范围、stdio 和 uv 配置；`uv sync` 更新本地锁文件，随后提交 `uv.lock`。
+- **模型调用**需要配置可信的模型端点，并设置 `DENGCONG_ENABLE_MODEL_CONTEXT=1`。授权后，所选的个人资料和证据可能发送给模型服务。决策工具可用 `include_knowledge=false` 跳过知识库检索。
+- **决策保存**默认关闭。仅在用户明确要求保存时传入 `save_run=true`，同时启用 `DENGCONG_ENABLE_EVOLUTION=1` 并完成数据库初始化。保存成功后返回 `run_id`，可用于关联后续反馈。
+- **候选审核**通过本地 CLI 完成。MCP 的候选列表和详情是只读查询，需要已初始化的候选表。批准后的候选状态为 `approved_pending_publication`，仍待发布。
 
-```bash
-uv sync
-uv run python -m pytest -q
-```
+## 功能文档
 
-### 1. 使用已有的远程 PostgreSQL（默认）
+- [V0.3 SuperMew 知识库](docs/supermew-v0.3.md)介绍检索接口、认证配置和联调。
+- [V0.4 双模式决策](docs/agent-v0.4.md)介绍模型配置、证据来源和调用示例。
+- [V0.5 认知进化](docs/evolution-v0.5.md)介绍数据库初始化、反馈关联和候选审批。
 
-不需要 Docker，也不需要在本机运行 PostgreSQL。由数据库管理员在现有远程实例上为 DengCong OS 创建独立数据库 `dengcong` 和专用非超级用户（不要复用 SuperMew 的数据库或管理员账户）。例如在 psql 中执行：
-
-```sql
-CREATE ROLE dengcong LOGIN;
-```
-
-使用 psql 的 `\password dengcong` 安全设置密码，然后执行：
-
-```sql
-CREATE DATABASE dengcong OWNER dengcong;
-```
-
-若数据库及账号已创建，则跳过上述操作。确保账号有目标 schema 建表和读写权限。数据库网络仅允许可信来源访问；优先使用私网、VPN 或 SSH 隧道，不要将 5432 对全网开放。
-
-在项目根目录：
-
-```bash
-cp -n .env.example .env
-chmod 600 .env
-# 使用编辑器填写实际连接串与 Skill 路径
-uv run --env-file .env python -m app.memory.cli check
-```
-
-`.env.example` 使用 `sslmode=verify-full` 与 CA 路径示例。直连时按远程服务商要求配置 TLS，证书需匹配主机名；密码特殊字符要做 URL 编码。若仅使用 SSH 隧道且数据库在远程 SSH 主机本机监听，可在另一个终端建立隧道：
+## 测试
 
 ```bash
-ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 user@your-server
+uv run --locked python -m pytest -q
 ```
 
-此时 URL 主机和端口改为 `127.0.0.1:15432`，TLS 参数按数据库实际配置调整；若数据库与 SSH 主机之间还有网络链路，仍应使用数据库 TLS。不要公开 `.env`，也不要将其提交 Git。连接检查仅执行 SELECT 1，不创建表。若终端已有同名环境变量，uv 可能优先使用它；先 unset 旧的 DENGCONG_DATABASE_URL 再使用 .env。
-
-原有本地 Compose 文件仅作为可选备用，不再作为默认启动步骤；如果此前已经有本地记忆数据，需要单独备份迁移，本次不会自动搬迁或删除数据。
-
-### 2. 初始化并导入已确认的决策
-
-```bash
-uv run --env-file .env python -m app.memory.cli init
-uv run --env-file .env python -m app.memory.cli import-decision docs/decision-0001.yaml
-uv run --env-file .env python -m app.memory.cli search Python --kind decision
-```
-
-预期命中 DEC-0001，selected 为 Python。相同记录重复导入不增加行，不同内容使用同一 ID 会报错而不是覆盖。候选认知规则不会导入为正式规则。表初始化暂用 SQLAlchemy create_all，仅用于首次建表；不提供已有表结构迁移，后续引入 Alembic。
-
-可通过本地 CLI 写入本人确认的经历：
-
-```bash
-uv run --env-file .env python -m app.memory.cli record-experience --title 'MCP 服务本地启动' --body '已成功启动服务，客户端调用仍需验证' --date 2026-12-06
-```
-
-### 3. MCP 联调
-
-使用上方 MCP 配置中的 `--env-file` 绝对路径，重启 MCP 客户端（stdio 客户端自己启动子进程，无需另开服务）。如旧配置 env 已设置 DENGCONG_DATABASE_URL 或 DENGCONG_SKILL_PATH，请删除旧值或确保与 .env 一致。无需在客户端 JSON 重复写入数据库密码。
-
-| 工具 | 用途 |
-|---|---|
-| search_memory | 按文字查询经历、决策及待审核反馈 |
-| search_decisions | 仅查询已确认的历史决策 |
-| record_feedback | 追加待审核反馈，默认禁用 |
-
-先在客户端请求“调用 search_decisions 查询 Python，并返回 ID、选择和来源”。预期 DEC-0001。再用 get_profile 确认原有功能可用。可在确实需要反馈写入时在 `.env` 设置 `DENGCONG_ENABLE_FEEDBACK=1` 并重启客户端；工具要求先获得本人明确同意，但服务器不能独立验证同意是否真实，故记录标记 pending_review 和 mcp_client_unverified，绝不自动写入 Skill 或确认认知。仅可信本地客户端使用；不要开放远程访问。
-
-记忆检索使用不区分大小写的字面子串匹配。历史记录和反馈作为数据提供给模型。正式认知由独立 Skill/Git 管理。
-
-## 验证状态
-
-本次改动保留原有业务逻辑和依赖，新增只读连接检查。SQLite 仅用于单元测试，目标运行库仍为 PostgreSQL。远程数据库地址、账号及证书由本人在本机填写；未访问实际服务器，未验证 PostgreSQL 实机连接、uv 锁文件或 MCP 客户端联调。请按上述步骤验收。
+自动化测试使用临时 SQLite、测试 Skill 和模拟服务。远程 PostgreSQL、SuperMew 与模型服务的联调使用对应的功能文档。
