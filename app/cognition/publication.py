@@ -3,7 +3,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import yaml
 from sqlalchemy import select
@@ -117,6 +117,12 @@ def get_active_snapshot():
         raise PublicationError("Legacy cognition is unavailable") from None
 
 
+def load_evaluation_snapshot(version_id: str):
+    if cognition_mode() != "managed":
+        raise PublicationError("Evaluation requires managed cognition")
+    return configured_service().historical_snapshot(version_id)
+
+
 class PublicationService:
     def __init__(self, repo: GitRepository, store: PublicationStore):
         self.repo = repo
@@ -149,6 +155,19 @@ class PublicationService:
             if version_ref == version_id:
                 return version
         raise PublicationError("Version is not on the managed ancestry")
+
+    def historical_snapshot(self, version_id: str):
+        """Read a validated historical snapshot without moving the active ref."""
+        try:
+            selected = str(UUID(version_id))
+        except (ValueError, AttributeError, TypeError):
+            raise PublicationError("A full managed version UUID is required") from None
+        with self.store.tx() as session:
+            current = self._current(session)
+            pinned = self._ancestor(selected, current, session)
+            if self.repo.head() != current.commit:
+                raise PublicationError("Managed version changed during the read; retry")
+            return pinned.snapshot()
 
     def versions(self, limit: int = 20) -> list[dict]:
         if not 1 <= limit <= 50:

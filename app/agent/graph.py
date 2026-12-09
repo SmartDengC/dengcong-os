@@ -16,7 +16,8 @@ class State(TypedDict, total=False):
     output: dict
 
 
-def build_graph(model: Model, *, cognition_fn=cognition, memory_fn=memory, knowledge_fn=knowledge):
+def build_graph(model: Model, *, cognition_fn=cognition, memory_fn=memory, knowledge_fn=knowledge,
+                synthesize_fn=None):
     async def collect_cognition(state: State):
         return {'cognition':await safe_source(cognition_fn,state['request'],threaded=True)}
     async def collect_memory(state: State):
@@ -26,6 +27,8 @@ def build_graph(model: Model, *, cognition_fn=cognition, memory_fn=memory, knowl
     async def synthesize(state: State):
         request = state['request']
         sources = {k:state[k] for k in ('cognition','memory','knowledge')}
+        if synthesize_fn is not None:
+            return {'output': await synthesize_fn(model, request, sources)}
         payload = json.dumps({'question':request.question,'mode':request.mode,'sources':{k:v.model_dump() for k,v in sources.items()}},ensure_ascii=False)
         raw = await model.generate(prompt(request.mode),payload)
         judgment = validate_answer(raw,sources,request.mode)

@@ -59,7 +59,7 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 
 ## MCP 工具
 
-以下 15 个工具由本仓库的 [MCP 服务](app/mcp_server.py) 注册。
+以下 18 个工具由本仓库的 [MCP 服务](app/mcp_server.py) 注册。
 
 | 工具 | 用途与使用条件 |
 | --- | --- |
@@ -78,6 +78,9 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 | `list_cognition_versions` | 只读查询受管版本历史。 |
 | `get_cognition_version_detail` | 只读查询指定受管版本及规则来源。 |
 | `preview_cognition_publication` | 只读查看待发布候选的有界差异和计划摘要。 |
+| `list_evaluation_runs` | 只读查询有界评估运行摘要。 |
+| `get_evaluation_report` | 只读查看得分、覆盖率与偏差汇总。 |
+| `compare_evaluation_runs` | 只读查看两次运行的配对指标。 |
 
 - **模型调用**需要配置可信的模型端点，并设置 `DENGCONG_ENABLE_MODEL_CONTEXT=1`。授权后，所选的个人资料和证据可能发送给模型服务。决策工具可用 `include_knowledge=false` 跳过知识库检索。
 - **决策保存**默认关闭。仅在用户明确要求保存时传入 `save_run=true`，同时启用 `DENGCONG_ENABLE_EVOLUTION=1` 并完成数据库初始化。保存成功后返回 `run_id`，可用于关联后续反馈。
@@ -89,6 +92,7 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 - [V0.4 双模式决策](docs/agent-v0.4.md)介绍模型配置、证据来源和调用示例。
 - [V0.5 认知进化](docs/evolution-v0.5.md)介绍数据库初始化、反馈关联和候选审批。
 - [V0.6 发布与运维](docs/publication-v0.6.md)介绍受管版本、显式迁移、发布恢复、回滚和脱敏导出。
+- [V0.7 认知评估](docs/evaluation-v0.7.md)介绍题面与标签隔离、显式迁移、历史版本 A/B、评分及反馈桥接。
 
 ## 测试
 

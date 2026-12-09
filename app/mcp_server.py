@@ -20,6 +20,10 @@ from app.evolution.service import (
     save_decision,
 )
 from app.evolution.store import EvolutionError
+from app.evaluation.models import EvaluationError
+from app.evaluation.runner import list_runs
+from app.evaluation.scoring import compare, report
+from app.evaluation.store import configured_evaluation
 
 from app.memory.service import MemoryStore, configured_engine
 from app.knowledge.supermew import SuperMewProvider
@@ -31,7 +35,7 @@ mcp = MCPServer("DengCong OS")
 def _evolution_errors():
     try:
         yield
-    except (EvolutionError, PublicationError) as error:
+    except (EvolutionError, PublicationError, EvaluationError) as error:
         raise ToolError(str(error)) from None
 
 
@@ -190,6 +194,27 @@ def preview_cognition_publication(proposal_id: str) -> dict[str, Any]:
     """Read a bounded diff for unpublished candidate content. This does not authorize a write."""
     with _evolution_errors():
         return configured_service().preview(checked_id(proposal_id, "proposal_id")).display(protocol=True)
+
+
+@mcp.tool()
+def list_evaluation_runs(limit: int = 20) -> dict[str, Any]:
+    """Read bounded operational summaries of stored evaluation runs."""
+    with _evolution_errors():
+        return {"runs": list_runs(configured_evaluation(), limit)}
+
+
+@mcp.tool()
+def get_evaluation_report(run_id: UUID) -> dict[str, Any]:
+    """Read aggregate evaluation metrics. No case text, labels, or raw predictions are returned."""
+    with _evolution_errors():
+        return report(configured_evaluation(), str(run_id))
+
+
+@mcp.tool()
+def compare_evaluation_runs(run_a_id: UUID, run_b_id: UUID) -> dict[str, Any]:
+    """Read aggregate paired evaluation metrics without invoking a model."""
+    with _evolution_errors():
+        return compare(configured_evaluation(), str(run_a_id), str(run_b_id))
 
 
 def main():

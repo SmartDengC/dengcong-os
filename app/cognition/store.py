@@ -161,12 +161,12 @@ class PublicationStore:
             raise PublicationError("Publication database unavailable; check migration and connectivity") from None
 
     @contextmanager
-    def lock(self):
+    def lock(self, *, advisory_key: int = ADVISORY_LOCK, file_suffix: str = "publication"):
         if self.engine.dialect.name == "postgresql":
             try:
                 with self.engine.connect() as connection:
                     locked = connection.execute(
-                        text("SELECT pg_try_advisory_lock(:key)"), {"key": ADVISORY_LOCK},
+                        text("SELECT pg_try_advisory_lock(:key)"), {"key": advisory_key},
                     ).scalar_one()
                     connection.commit()
                     if not locked:
@@ -177,7 +177,7 @@ class PublicationStore:
                         try:
                             if connection.in_transaction():
                                 connection.rollback()
-                            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": ADVISORY_LOCK})
+                            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": advisory_key})
                             connection.commit()
                         except SQLAlchemyError:
                             connection.invalidate()
@@ -187,7 +187,7 @@ class PublicationStore:
             database = self.engine.url.database
             if not database or database == ":memory:":
                 raise PublicationError("Publication testing requires a file-based SQLite database")
-            lock_file = Path(f"{Path(database).resolve()}.publication.lock")
+            lock_file = Path(f"{Path(database).resolve()}.{file_suffix}.lock")
             try:
                 descriptor = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             except OSError:

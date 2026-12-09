@@ -60,7 +60,8 @@ class MemoryStore:
         Base.metadata.create_all(self.engine)
 
     def add(self, *, kind: str, title: str, body: str, source: str,
-            occurred_on: date, details: dict | None = None, record_id: str | None = None) -> dict:
+            occurred_on: date, details: dict | None = None, record_id: str | None = None,
+            session: Session | None = None) -> dict:
         if kind not in ('experience', 'decision', 'feedback'):
             raise ValueError('Invalid memory kind')
         title, body, source = (_clean(title, 'title', 250), _clean(body, 'body', 12000),
@@ -79,15 +80,20 @@ class MemoryStore:
                 raise ValueError('Existing ID has different content; refusing to overwrite')
             return serialize(row)
 
+        def save(active: Session) -> dict:
+            existing = active.get(Memory, record_id)
+            if existing is not None:
+                return existing_result(existing)
+            row = Memory(id=record_id, created_at=datetime.now(timezone.utc), **values)
+            active.add(row)
+            active.flush()
+            return serialize(row)
+
+        if session is not None:
+            return save(session)
         try:
-            with Session(self.engine) as session, session.begin():
-                existing = session.get(Memory, record_id)
-                if existing is not None:
-                    return existing_result(existing)
-                row = Memory(id=record_id, created_at=datetime.now(timezone.utc), **values)
-                session.add(row)
-                session.flush()
-                return serialize(row)
+            with Session(self.engine) as local, local.begin():
+                return save(local)
         except IntegrityError:
             # A concurrent writer can insert the same idempotent ID after the initial read.
             with Session(self.engine) as session:
