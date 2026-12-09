@@ -1,9 +1,12 @@
 """LangGraph read-only decision workflow with injectable sources and model."""
+import asyncio
 import json
+from functools import partial
 from typing import TypedDict
 from langgraph.graph import START, END, StateGraph
 from app.agent.service import (Request, SourceResult, Model, cognition, memory, knowledge,
                                safe_source, prompt, validate_answer)
+from app.cognition.publication import cognition_mode, get_active_snapshot
 
 class State(TypedDict, total=False):
     request: Request
@@ -42,5 +45,9 @@ def build_graph(model: Model, *, cognition_fn=cognition, memory_fn=memory, knowl
 
 async def decide(request: Request, model: Model) -> dict:
     request.terms() # Fail on invalid input before any I/O.
-    result = await build_graph(model).ainvoke({'request':request})
+    cognition_reader = cognition
+    if cognition_mode() == 'managed':
+        snapshot = await asyncio.to_thread(get_active_snapshot)
+        cognition_reader = partial(cognition, snapshot=snapshot)
+    result = await build_graph(model, cognition_fn=cognition_reader).ainvoke({'request':request})
     return result['output']

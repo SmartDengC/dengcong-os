@@ -7,7 +7,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.memory.service import Memory
 
-ProposalStatus = Literal["pending_review", "approved_pending_publication", "rejected", "stale"]
+ProposalStatus = Literal["pending_review", "approved_pending_publication", "rejected", "stale", "published"]
 ReviewAction = Literal["approve", "reject"]
 
 

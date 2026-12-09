@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 import ipaddress
@@ -12,7 +11,8 @@ import ipaddress
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.cognition.service import load_skill, search_sections
+from app.cognition.publication import get_active_snapshot
+from app.cognition.service import SkillSnapshot, search_sections
 from app.knowledge.supermew import SuperMewProvider
 from app.memory.service import MemoryStore, configured_engine
 
@@ -69,16 +69,21 @@ def _result(items: list[Evidence], version: dict | None = None) -> SourceResult:
     return SourceResult(status='ok' if items else 'empty', items=items, version=version)
 
 
-def cognition(request: Request) -> SourceResult:
-    path = Path(os.environ['DENGCONG_SKILL_PATH']).expanduser().resolve()
-    s = load_skill(path)
+def cognition(request: Request, *, snapshot: SkillSnapshot | None = None) -> SourceResult:
+    s = snapshot if snapshot is not None else get_active_snapshot()
     matches = []
     for term in request.terms():
         for section in search_sections(s, term, 5):
             if section not in matches:
                 matches.append(section)
-    version = dict(content_sha256=s.content_sha256, git_commit=s.git_commit, matches_git_commit=s.matches_git_commit)
-    return _result([_item(f'C{i+1}', 'cognition', x.content, dict(heading=x.heading, status=x.status, **version)) for i,x in enumerate(matches[:5])], version)
+    version = s.version_metadata()
+    items = []
+    for index, section in enumerate(matches[:5], start=1):
+        source = dict(heading=section.heading, status=section.status, **version)
+        if section.published_rule_refs:
+            source['published_rule_refs'] = section.published_rule_refs
+        items.append(_item(f'C{index}', 'cognition', section.content, source))
+    return _result(items, version)
 
 
 def memory(request: Request) -> SourceResult:

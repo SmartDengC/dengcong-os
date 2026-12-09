@@ -1,7 +1,13 @@
 """Owner-operated local evolution migration and review."""
 import argparse
+import asyncio
 import json
 import sys
+
+from app.agent.service import ChatModel
+from app.cognition.service import PublicationError
+from app.cognition.store import reviewed_data_digest
+from app.evolution.graph import propose
 
 from app.evolution.service import checked_id, configured_store, current_snapshot, require_evolution, safe_text
 from app.evolution.store import EvolutionError
@@ -16,10 +22,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create only the evolution tables and indexes in the selected database")
     list_parser = commands.add_parser("list")
-    list_parser.add_argument("--status", choices=["pending_review", "approved_pending_publication", "rejected", "stale"])
+    list_parser.add_argument("--status", choices=["pending_review", "approved_pending_publication", "rejected", "stale", "published"])
     list_parser.add_argument("--limit", type=int, default=10)
     for command in ("show", "approve", "reject"):
         commands.add_parser(command).add_argument("proposal_id")
+    commands.add_parser("reanalyze").add_argument("feedback_id")
     args = parser.parse_args(argv)
 
     try:
@@ -27,6 +34,14 @@ def main(argv: list[str] | None = None) -> int:
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 raise EvolutionError("Review requires an interactive local terminal")
             require_evolution()
+        if args.command == "reanalyze":
+            require_evolution()
+            try:
+                model = ChatModel.from_env()
+            except ValueError:
+                raise EvolutionError("Evolution model configuration or authorization is unavailable") from None
+            _show(asyncio.run(propose(args.feedback_id, configured_store(), model, current_snapshot, reanalyze=True)))
+            return 0
         store = configured_store()
         if args.command == "init":
             store.initialize()
@@ -47,16 +62,20 @@ def main(argv: list[str] | None = None) -> int:
             confirmation = f"{args.command} {proposal_id}"
             if input(f"Type '{confirmation}' to confirm: ") != confirmation:
                 raise EvolutionError("Review cancelled")
-            cognition_hash = current_snapshot().content_sha256 if args.command == "approve" else None
+            snapshot = current_snapshot() if args.command == "approve" else None
+            managed = snapshot is not None and snapshot.source_mode == "managed"
             reviewed = store.review(
-                proposal_id, args.command, safe_text(reason, 1000), current_cognition_hash=cognition_hash,
+                proposal_id, args.command, safe_text(reason, 1000),
+                current_cognition_hash=snapshot.content_sha256 if snapshot else None,
+                current_git_commit=snapshot.git_commit if managed else None,
+                reviewed_digest=reviewed_data_digest(proposal) if managed else None,
             )
             _show(reviewed)
             if reviewed["status"] == "stale":
                 print("Skill content changed. Run proposal analysis again before approval.", file=sys.stderr)
                 return 1
-    except (EvolutionError, EOFError, KeyboardInterrupt) as error:
-        message = str(error) if isinstance(error, EvolutionError) else "Review cancelled"
+    except (EvolutionError, PublicationError, EOFError, KeyboardInterrupt) as error:
+        message = str(error) if isinstance(error, (EvolutionError, PublicationError)) else "Review cancelled"
         print(message, file=sys.stderr)
         return 1
     return 0

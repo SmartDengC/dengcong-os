@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import inspect, select, update
+from sqlalchemy import func, inspect, literal, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -109,6 +109,22 @@ class EvolutionStore:
             row = session.scalar(self._for_baseline(feedback_id, cognition_hash, analysis_version))
             return _proposal(row) if row is not None else None
 
+    def find_managed_proposal(self, feedback_id: str, cognition_hash: str, git_commit: str) -> dict | None:
+        with self._session() as session:
+            query = select(CognitionProposal).where(
+                CognitionProposal.feedback_id == feedback_id, CognitionProposal.base_cognition_hash == cognition_hash,
+                CognitionProposal.base_git_commit == git_commit,
+            ).order_by(CognitionProposal.analysis_version.desc()).limit(1)
+            row = session.scalar(query)
+            return _proposal(row) if row is not None else None
+
+    def next_analysis_version(self, feedback_id: str, cognition_hash: str) -> int:
+        with self._session() as session:
+            maximum = session.scalar(select(func.max(CognitionProposal.analysis_version)).where(
+                CognitionProposal.feedback_id == feedback_id, CognitionProposal.base_cognition_hash == cognition_hash,
+            ))
+            return (maximum or 0) + 1
+
     def add_proposal(
         self, *, feedback_id: str, run_id: str | None, cognition_hash: str, git_commit: str | None,
         analysis_version: int, candidate: dict, evidence_refs: list[dict], source_statuses: dict,
@@ -131,6 +147,8 @@ class EvolutionStore:
                 row = session.scalar(query)
                 if row is None:
                     raise EvolutionError("Could not persist the proposal") from None
+                if row.base_git_commit != git_commit:
+                    raise EvolutionError("A different analysis took this revision; retry reanalysis") from None
                 return _proposal(row)
         except SQLAlchemyError:
             raise EvolutionError("Could not persist the proposal") from None
@@ -138,24 +156,66 @@ class EvolutionStore:
     def list_proposals(self, status: ProposalStatus | None, limit: int) -> list[dict]:
         if not 1 <= limit <= 50:
             raise EvolutionError("limit must be between 1 and 50")
-        query = select(CognitionProposal)
-        if status is not None:
-            query = query.where(CognitionProposal.status == status)
-        query = query.order_by(CognitionProposal.created_at.desc(), CognitionProposal.id).limit(limit)
         with self._session() as session:
-            return [_proposal(row) for row in session.scalars(query)]
+            published = self._published_expression(session)
+            query = select(CognitionProposal, published)
+            if status == "published":
+                query = query.where(published)
+            elif status is not None:
+                query = query.where(CognitionProposal.status == status, ~published)
+            query = query.order_by(CognitionProposal.created_at.desc(), CognitionProposal.id).limit(limit)
+            rows = [(_proposal(row), bool(flag)) for row, flag in session.execute(query)]
+        return self._serialize_statuses(rows)
+
+    @staticmethod
+    def _published_expression(session: Session):
+        from app.cognition.store import CognitionVersion
+
+        if session.bind.dialect.name == "postgresql":
+            return CognitionProposal.status == "published"
+        if inspect(session.connection()).has_table(CognitionVersion.__tablename__):
+            return select(CognitionVersion.id).where(CognitionVersion.proposal_id == CognitionProposal.id).exists()
+        return literal(False)
+
+    @staticmethod
+    def _serialize_statuses(rows) -> list[dict]:
+        active_ids = None
+        if any(published for _, published in rows):
+            from app.cognition.publication import cognition_mode, configured_service
+            from app.cognition.service import PublicationError
+
+            try:
+                if cognition_mode() == "managed":
+                    manifest = configured_service().current().manifest
+                    active_ids = {ref.proposal_id for ref in manifest.active_rule_refs}
+                else:
+                    active_ids = set()
+            except PublicationError:
+                pass
+        results = []
+        for result, published in rows:
+            if published:
+                effective = active_ids is not None and result["proposal_id"] in active_ids
+                result.update(status="published", effective=effective,
+                              effective_status="unknown" if active_ids is None else "active" if effective else "inactive")
+            results.append(result)
+        return results
 
     def get_proposal(self, proposal_id: str) -> dict:
         with self._session() as session:
-            row = session.get(CognitionProposal, proposal_id)
-            if row is None:
+            published = self._published_expression(session)
+            item = session.execute(select(CognitionProposal, published).where(CognitionProposal.id == proposal_id)).first()
+            if item is None:
                 raise EvolutionError("Cognition proposal not found")
             events = select(CognitionReviewEvent).where(CognitionReviewEvent.proposal_id == proposal_id)
             events = events.order_by(CognitionReviewEvent.created_at, CognitionReviewEvent.id)
-            return {**_proposal(row), "review_events": [_event(event) for event in session.scalars(events)]}
+            history = [_event(event) for event in session.scalars(events)]
+            view = (_proposal(item[0]), bool(item[1]))
+        return {**self._serialize_statuses([view])[0], "review_events": history}
 
     def review(self, proposal_id: str, action: ReviewAction, reason: str,
-               *, current_cognition_hash: str | None = None) -> dict:
+               *, current_cognition_hash: str | None = None, current_git_commit: str | None = None,
+               reviewed_digest: str | None = None) -> dict:
         reason = reason.strip()
         if not 1 <= len(reason) <= 1000 or action not in ("approve", "reject"):
             raise EvolutionError("A valid review action and a reason of 1–1000 characters are required")
@@ -167,9 +227,15 @@ class EvolutionStore:
                 raise EvolutionError("Cognition proposal not found")
             if row.status != "pending_review":
                 raise EvolutionError("Only pending proposals can be reviewed")
+            if action == "approve" and current_git_commit is not None:
+                from app.cognition.store import proposal_digest
+
+                if reviewed_digest is None or reviewed_digest != proposal_digest(row):
+                    raise EvolutionError("Proposal content changed after review; show it again")
             if action == "reject":
                 status, audit_action = "rejected", action
-            elif current_cognition_hash != row.base_cognition_hash:
+            elif (current_cognition_hash != row.base_cognition_hash
+                  or (current_git_commit is not None and current_git_commit != row.base_git_commit)):
                 status, audit_action = "stale", "mark_stale"
                 reason = "Skill content changed since analysis. " + reason
             else:
@@ -183,9 +249,18 @@ class EvolutionStore:
             )
             if changed.rowcount != 1:
                 raise EvolutionError("Proposal has already been reviewed")
-            session.add(CognitionReviewEvent(
+            event = CognitionReviewEvent(
                 id=str(uuid4()), proposal_id=proposal_id, action=audit_action,
                 previous_status="pending_review", new_status=status, reviewer="local_cli",
                 reason=reason[:1000], created_at=now,
-            ))
+            )
+            session.add(event)
+            if status == "approved_pending_publication" and current_git_commit is not None:
+                from app.cognition.store import ApprovalBinding, proposal_digest
+
+                session.flush()
+                session.add(ApprovalBinding(
+                    review_event_id=event.id, proposal_digest=proposal_digest(row),
+                    base_git_commit=current_git_commit, base_content_sha256=current_cognition_hash,
+                ))
             return _proposal(row)

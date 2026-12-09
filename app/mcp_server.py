@@ -3,15 +3,16 @@ import asyncio
 import os
 from contextlib import contextmanager
 from datetime import date
-from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from app.agent.graph import decide
 from app.agent.service import ChatModel, Mode, Request
-from app.cognition.service import load_skill, search_sections
+from app.cognition.publication import configured_service, get_active_snapshot
+from app.cognition.service import PublicationError, search_sections
 from app.evolution.graph import propose
 from app.evolution.models import ProposalStatus
 from app.evolution.service import (
@@ -30,33 +31,38 @@ mcp = MCPServer("DengCong OS")
 def _evolution_errors():
     try:
         yield
-    except EvolutionError as error:
+    except (EvolutionError, PublicationError) as error:
         raise ToolError(str(error)) from None
 
 
 def snapshot():
-    path = os.environ.get("DENGCONG_SKILL_PATH")
-    if not path:
-        raise ValueError("请先设置 DENGCONG_SKILL_PATH 为本地 SKILL.md 路径")
-    return load_skill(Path(path).expanduser().resolve())
+    return get_active_snapshot()
 
 @mcp.tool()
 def get_profile() -> dict:
     """Read legacy identity section; it is not independently verified."""
-    s = snapshot()
-    return {"metadata": s.metadata.model_dump(), "sections": [x.model_dump() for x in s.sections if x.heading == "身份卡"], "content_sha256": s.content_sha256}
+    with _evolution_errors():
+        s = snapshot()
+        result = {"metadata": s.metadata.model_dump(), "sections": [x.model_dump(exclude_none=True) for x in s.sections if x.heading == "身份卡"], "content_sha256": s.content_sha256}
+        if s.source_mode == "managed":
+            result["version"] = s.version_metadata()
+        return result
 
 @mcp.tool()
 def search_cognition(query: str, limit: int = 5) -> dict:
     """Search legacy Skill sections by literal keywords separated by spaces; not semantic retrieval."""
-    s = snapshot()
-    return {"matches": [x.model_dump() for x in search_sections(s, query, limit)], "content_sha256": s.content_sha256}
+    with _evolution_errors():
+        s = snapshot()
+        result = {"matches": [x.model_dump(exclude_none=True) for x in search_sections(s, query, limit)], "content_sha256": s.content_sha256}
+        if s.source_mode == "managed":
+            result["version"] = s.version_metadata()
+        return result
 
 @mcp.tool()
 def get_cognition_version() -> dict:
     """Return exact source hash and Git commit, plus whether the working file matches that commit."""
-    s = snapshot()
-    return {"content_sha256": s.content_sha256, "git_commit": s.git_commit, "matches_git_commit": s.matches_git_commit}
+    with _evolution_errors():
+        return snapshot().version_metadata()
 
 @mcp.tool()
 def search_memory(query: str, limit: int = 5) -> dict:
@@ -109,6 +115,8 @@ async def _run_decision(
                 question=question, mode=mode, keywords=keywords or [], include_knowledge=include_knowledge,
             )
             result = await decide(request, ChatModel.from_env())
+        except PublicationError:
+            raise
         except (RuntimeError, ValueError):
             if not save_run:
                 raise
@@ -161,6 +169,27 @@ def get_cognition_proposal(proposal_id: str) -> dict[str, Any]:
     """Read one cognition proposal with evidence, baseline version, and local review history."""
     with _evolution_errors():
         return configured_store().get_proposal(checked_id(proposal_id, "proposal_id"))
+
+
+@mcp.tool()
+def list_cognition_versions(limit: int = 20) -> dict[str, Any]:
+    """Read managed version history. This tool never changes Git or the database."""
+    with _evolution_errors():
+        return {"versions": configured_service().versions(limit)}
+
+
+@mcp.tool()
+def get_cognition_version_detail(version_id: UUID) -> dict[str, Any]:
+    """Read metadata and active-rule references for one managed historical version."""
+    with _evolution_errors():
+        return configured_service().detail(str(version_id))
+
+
+@mcp.tool()
+def preview_cognition_publication(proposal_id: str) -> dict[str, Any]:
+    """Read a bounded diff for unpublished candidate content. This does not authorize a write."""
+    with _evolution_errors():
+        return configured_service().preview(checked_id(proposal_id, "proposal_id")).display(protocol=True)
 
 
 def main():

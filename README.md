@@ -2,7 +2,7 @@
 
 DengCong OS 是运行在本地的个人认知与决策 MCP 服务。客户端可以读取独立 Skill 仓库中的认知资料、查询 PostgreSQL 中的长期记忆，并按需连接 SuperMew 知识库和模型服务来辅助或模拟决策。个人认知资料由独立的 Skill 仓库和 Git 管理。
 
-决策可以按用户要求保存，保存后可关联反馈并生成认知更新候选。候选通过本地 CLI 审核，批准后进入待发布状态。决策仍以当前 Skill 和已有历史记录为依据。
+决策可以按用户要求保存，保存后可关联反馈并生成认知更新候选。候选通过本地 CLI 审核，批准后进入待发布状态。V0.6 支持私有 Git 版本、完整发布差异、人工发布与恢复、历史回滚和脱敏导出。默认继续读取 legacy Skill。迁移、受管配置、CLI 和 MCP 验收见 [V0.6 发布与运维](docs/publication-v0.6.md)。
 
 ## 本地启动
 
@@ -59,7 +59,7 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 
 ## MCP 工具
 
-以下 12 个工具由本仓库的 [MCP 服务](app/mcp_server.py) 注册。
+以下 15 个工具由本仓库的 [MCP 服务](app/mcp_server.py) 注册。
 
 | 工具 | 用途与使用条件 |
 | --- | --- |
@@ -75,6 +75,9 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 | `propose_cognition_update` | 分析指定反馈。证据支持变更时，生成或复用一条待审核候选。需启用进化写入和模型调用。 |
 | `list_cognition_proposals` | 查看已保存的候选，可按审核状态筛选。 |
 | `get_cognition_proposal` | 按 ID 查看候选正文、证据、基准 Skill 版本及本地审核记录。 |
+| `list_cognition_versions` | 只读查询受管版本历史。 |
+| `get_cognition_version_detail` | 只读查询指定受管版本及规则来源。 |
+| `preview_cognition_publication` | 只读查看待发布候选的有界差异和计划摘要。 |
 
 - **模型调用**需要配置可信的模型端点，并设置 `DENGCONG_ENABLE_MODEL_CONTEXT=1`。授权后，所选的个人资料和证据可能发送给模型服务。决策工具可用 `include_knowledge=false` 跳过知识库检索。
 - **决策保存**默认关闭。仅在用户明确要求保存时传入 `save_run=true`，同时启用 `DENGCONG_ENABLE_EVOLUTION=1` 并完成数据库初始化。保存成功后返回 `run_id`，可用于关联后续反馈。
@@ -85,6 +88,7 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 - [V0.3 SuperMew 知识库](docs/supermew-v0.3.md)介绍检索接口、认证配置和联调。
 - [V0.4 双模式决策](docs/agent-v0.4.md)介绍模型配置、证据来源和调用示例。
 - [V0.5 认知进化](docs/evolution-v0.5.md)介绍数据库初始化、反馈关联和候选审批。
+- [V0.6 发布与运维](docs/publication-v0.6.md)介绍受管版本、显式迁移、发布恢复、回滚和脱敏导出。
 
 ## 测试
 
@@ -92,4 +96,4 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 uv run --locked python -m pytest -q
 ```
 
-自动化测试使用临时 SQLite、测试 Skill 和模拟服务。远程 PostgreSQL、SuperMew 与模型服务的联调使用对应的功能文档。
+自动化测试使用临时 SQLite、测试 Skill、临时 Git 仓库和模拟服务。若本地支持 PostgreSQL 初始化和 Unix socket，会额外在一次性实例验证迁移与发布锁。远程数据库、SuperMew 与模型联调步骤见对应的功能文档。

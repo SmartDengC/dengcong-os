@@ -7,16 +7,15 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from pathlib import Path
 from typing import Annotated, Literal
 from unicodedata import category, normalize
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.agent.service import Judgment, Request, SourceResult
-from app.cognition.service import SkillSection, SkillSnapshot, load_skill, search_sections
+from app.cognition.publication import cognition_mode, get_active_snapshot
+from app.cognition.service import PublicationError, SkillSection, SkillSnapshot, search_sections
 from app.evolution.store import EvolutionError, EvolutionStore
 from app.memory.service import MemoryStore, configured_engine
 
@@ -28,6 +27,7 @@ SOURCE_FIELDS = {
     "knowledge": ("source_id", "chunk_id", "filename", "document_version_id", "page_number", "score"),
 }
 VERSION_FIELDS = ("content_sha256", "git_commit", "matches_git_commit")
+MANAGED_VERSION_FIELDS = ("source_mode", "version_id", "version_number")
 LOCAL_ID = re.compile(r"[CMK][0-9]{1,3}")
 VERSION_ID = re.compile(r"[a-fA-F0-9]{7,64}")
 SECRET_PATTERN = re.compile(
@@ -128,8 +128,10 @@ def configured_store() -> EvolutionStore:
 
 def current_snapshot() -> SkillSnapshot:
     try:
-        return load_skill(Path(os.environ["DENGCONG_SKILL_PATH"]).expanduser().resolve())
-    except (KeyError, OSError, ValueError, yaml.YAMLError):
+        return get_active_snapshot()
+    except PublicationError:
+        if cognition_mode() == "managed":
+            raise
         raise EvolutionError("Current cognition is unavailable") from None
 
 
@@ -222,12 +224,22 @@ def save_decision(store: EvolutionStore, request: Request, result: dict) -> str:
                 raise EvolutionError("Decision result contains an ambiguous evidence reference")
             retained.add(item.id)
             excerpt = safe_text(item.text, 900)
+            provenance = _metadata(item.source, SOURCE_FIELDS[name] + (
+                MANAGED_VERSION_FIELDS if name == "cognition" and item.source.get("source_mode") == "managed" else ()
+            ))
+            if name == "cognition" and isinstance(item.source.get("published_rule_refs"), list):
+                fields = ("rule_id", "proposal_id", "heading", "content_sha256")
+                provenance["published_rule_refs"] = [
+                    _metadata(ref, fields) for ref in item.source["published_rule_refs"][:30] if isinstance(ref, dict)
+                ]
             items.append({
                 "id": item.id, "kind": name, "text": excerpt,
-                "source": _metadata(item.source, SOURCE_FIELDS[name]),
+                "source": provenance,
                 "truncated": item.truncated or excerpt != item.text,
             })
         version = _metadata(source.version, VERSION_FIELDS) if source.version else None
+        if version is not None and source.version.get("source_mode") == "managed":
+            version.update(_metadata(source.version, MANAGED_VERSION_FIELDS))
         sources[name] = {"status": source.status, "version": version, "items": items}
     if retained != cited:
         raise EvolutionError("Decision result cited missing evidence")
@@ -293,6 +305,7 @@ class Context:
     run_id: str | None
     cognition_hash: str
     git_commit: str | None
+    source_mode: str
     evidence: dict[str, dict]
     current_sections: dict[str, SkillSection]
     source_statuses: dict[str, str]
@@ -384,7 +397,7 @@ def load_context(store: EvolutionStore, feedback: dict, snapshot: SkillSnapshot)
                     "text": item["text"], "truncated": item["truncated"],
                 }
     return Context(
-        feedback["id"], run_id, snapshot.content_sha256, snapshot.git_commit,
+        feedback["id"], run_id, snapshot.content_sha256, snapshot.git_commit, snapshot.source_mode,
         evidence, current_sections, statuses, run_summary,
     )
 

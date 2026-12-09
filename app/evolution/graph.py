@@ -47,9 +47,10 @@ class State(TypedDict, total=False):
     candidate: Candidate
     refs: list[dict]
     result: dict
+    analysis_version: int
 
 
-def build_graph(store: EvolutionStore, model: Model, snapshot_loader: Callable[[], SkillSnapshot]):
+def build_graph(store: EvolutionStore, model: Model, snapshot_loader: Callable[[], SkillSnapshot], *, reanalyze=False):
     async def load(state: State):
         feedback = await asyncio.to_thread(store.get_feedback, state["feedback_id"])
         try:
@@ -62,10 +63,23 @@ def build_graph(store: EvolutionStore, model: Model, snapshot_loader: Callable[[
         context = await asyncio.to_thread(load_context, store, feedback, snapshot)
         # Check untrusted evidence even when a prior proposal is already available.
         context.payload()
-        prior = await asyncio.to_thread(
-            store.find_proposal, context.feedback_id, context.cognition_hash, ANALYSIS_VERSION,
-        )
-        return {"result": prior} if prior is not None else {"context": context}
+        revision = ANALYSIS_VERSION
+        if reanalyze:
+            prior = None
+            revision = await asyncio.to_thread(store.next_analysis_version, context.feedback_id, context.cognition_hash)
+        elif context.source_mode == "managed":
+            prior = await asyncio.to_thread(
+                store.find_managed_proposal, context.feedback_id, context.cognition_hash, context.git_commit,
+            )
+            if prior is None and await asyncio.to_thread(
+                store.find_proposal, context.feedback_id, context.cognition_hash, ANALYSIS_VERSION,
+            ) is not None:
+                raise EvolutionError("An older approval uses a different Git baseline; run explicit reanalysis")
+        else:
+            prior = await asyncio.to_thread(
+                store.find_proposal, context.feedback_id, context.cognition_hash, ANALYSIS_VERSION,
+            )
+        return {"result": prior} if prior is not None else {"context": context, "analysis_version": revision}
 
     async def generate(system: str, payload: str) -> str:
         try:
@@ -97,13 +111,14 @@ def build_graph(store: EvolutionStore, model: Model, snapshot_loader: Callable[[
     async def persist(state: State):
         context = state["context"]
         current = await asyncio.to_thread(snapshot_loader)
-        if current.content_sha256 != context.cognition_hash:
+        if (current.content_sha256 != context.cognition_hash or current.source_mode != context.source_mode
+                or (context.source_mode == "managed" and current.git_commit != context.git_commit)):
             raise EvolutionError("Cognition changed during analysis; retry with the current version")
         result = await asyncio.to_thread(
             store.add_proposal,
             feedback_id=context.feedback_id, run_id=context.run_id,
             cognition_hash=context.cognition_hash, git_commit=context.git_commit,
-            analysis_version=ANALYSIS_VERSION, candidate=state["candidate"].model_dump(),
+            analysis_version=state["analysis_version"], candidate=state["candidate"].model_dump(),
             evidence_refs=state["refs"], source_statuses=context.source_statuses,
         )
         return {"result": result}
@@ -128,8 +143,9 @@ def build_graph(store: EvolutionStore, model: Model, snapshot_loader: Callable[[
 
 async def propose(
     feedback_id: str, store: EvolutionStore, model: Model, snapshot_loader: Callable[[], SkillSnapshot],
+    *, reanalyze: bool = False,
 ) -> dict:
-    result = await build_graph(store, model, snapshot_loader).ainvoke({
+    result = await build_graph(store, model, snapshot_loader, reanalyze=reanalyze).ainvoke({
         "feedback_id": checked_id(feedback_id, "feedback_id"),
     })
     return result["result"]

@@ -18,9 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_TOOLS = [
     "assist_decision",
     "get_cognition_version",
+    "get_cognition_version_detail",
     "get_cognition_proposal",
     "get_profile",
     "list_cognition_proposals",
+    "list_cognition_versions",
+    "preview_cognition_publication",
     "propose_cognition_update",
     "record_feedback",
     "search_cognition",
@@ -66,7 +69,7 @@ async def _session(args, env=None):
             yield session
 
 
-def test_stdio_registers_all_twelve_mcp_tools():
+def test_stdio_registers_all_fifteen_mcp_tools():
     async def check():
         async with _session(["-m", "app.mcp_server"]) as session:
             result = await session.list_tools()
