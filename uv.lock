@@ -396,6 +396,8 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "sqlalchemy" },
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -412,6 +414,8 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "sqlalchemy", specifier = ">=2,<3" },
+    { name = "starlette", specifier = ">=1.10,<2" },
+    { name = "uvicorn", specifier = ">=0.55,<1" },
 ]
 
 [package.metadata.requires-dev]

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DengCong OS · 个人工作台</title>
+<link rel="stylesheet" href="/static/workbench.css">
+<script src="/static/workbench.js" defer></script>
+</head>
+<body>
+<section id="login-view" class="login" aria-labelledby="login-title">
+  <div class="login-intro">
+    <div class="brand brand-large"><span class="mark" aria-hidden="true">DC</span><span>DengCong OS</span></div>
+    <h1 id="login-title">个人工作台</h1>
+    <p>在本地查看认知版本、决策证据与评估结果。</p>
+  </div>
+  <form id="login-form" class="panel login-form">
+    <div><p class="eyebrow">LOCAL ACCESS</p><h2>登录工作台</h2></div>
+    <label for="token">本地访问口令</label>
+    <input id="token" type="password" required maxlength="128" autocomplete="off" autofocus>
+    <p id="login-status" class="status" role="status"></p>
+    <button class="primary">登录</button>
+  </form>
+</section>
+
+<div id="workspace" class="workspace" hidden>
+  <div id="nav-overlay" class="overlay" hidden></div>
+  <aside class="sidebar" id="navigation">
+    <div class="brand"><span class="mark" aria-hidden="true">DC</span><span>DengCong OS<small>个人认知系统</small></span></div>
+    <nav aria-label="工作台导航">
+      <span class="nav-label">工作区</span>
+      <button data-view="overview" aria-current="page"><span aria-hidden="true">◈</span>概览</button>
+      <button data-view="decision"><span aria-hidden="true">⌁</span>双模式决策</button>
+      <button data-view="history"><span aria-hidden="true">≡</span>决策历史</button>
+      <span class="nav-label">认知与证据</span>
+      <button data-view="cognition"><span aria-hidden="true">◇</span>个人认知</button>
+      <button data-view="evolution"><span aria-hidden="true">⤴</span>认知进化</button>
+      <button data-view="memory"><span aria-hidden="true">▤</span>长期记忆</button>
+      <button data-view="knowledge"><span aria-hidden="true">⌕</span>知识检索</button>
+      <button data-view="evaluation"><span aria-hidden="true">▥</span>认知评估</button>
+      <span class="nav-label">管理</span>
+      <button data-view="system"><span aria-hidden="true">◎</span>系统运维</button>
+    </nav>
+    <div class="sidebar-footer"><i></i>仅限本地访问 <span>V1.0</span></div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div class="breadcrumb"><button id="menu" class="subtle menu" aria-controls="navigation" aria-expanded="false">菜单</button><span>工作台</span><span>/</span><strong id="crumb">概览</strong></div>
+      <div class="top-actions"><button id="theme" class="subtle" aria-pressed="false">深色</button><button id="logout" class="subtle">退出</button></div>
+    </header>
+
+    <div class="content">
+      <section id="view-overview" data-page>
+        <div class="hero">
+          <div><p class="eyebrow">WORKSPACE</p><h1>个人工作台</h1><p>从当前认知出发，记录决策、复核证据和比较版本。</p></div>
+          <button data-view="decision" class="primary">新建决策 <span aria-hidden="true">↗</span></button>
+        </div>
+        <div class="stat-grid">
+          <div class="panel metric"><span>当前认知版本</span><strong id="summary-version">—</strong><small id="summary-hash">读取版本元数据</small></div>
+          <div class="panel metric"><span>核心依赖</span><strong id="summary-health">—</strong><small id="summary-time">尚未检查</small></div>
+          <div class="panel metric"><span>候选规则</span><strong id="summary-proposals">—</strong><small>待审核 / 待发布</small></div>
+          <div class="panel metric"><span>最近评估一致率</span><strong id="summary-evaluation">—</strong><small id="summary-coverage">暂无覆盖率</small></div>
+        </div>
+        <div class="columns">
+          <section class="panel"><div class="section-head"><div><p class="eyebrow">HISTORY</p><h2>最近决策</h2></div><button class="text-button" data-view="history">查看历史 →</button></div><div id="recent-runs" class="list"></div></section>
+          <section class="panel"><div class="section-head"><div><p class="eyebrow">STATUS</p><h2>依赖状态</h2></div><button class="text-button" data-view="system">查看检查 →</button></div><div id="overview-health" class="list"></div></section>
+        </div>
+      </section>
+
+      <section id="view-decision" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">DECISIONS</p><h1>双模式决策</h1></div>
+        <div class="columns decision-columns">
+          <form id="decision-form" class="panel form-stack">
+            <h2>决策请求</h2>
+            <fieldset class="mode-picker"><legend>决策模式</legend>
+              <label><input type="radio" name="mode" value="assistant" checked><span>辅助决策<small>比较方案、风险及证据</small></span></label>
+              <label><input type="radio" name="mode" value="twin"><span>数字分身<small>推演本人在该情境下的可能选择</small></span></label>
+            </fieldset>
+            <label>问题<textarea name="question" required maxlength="2000" rows="5" placeholder="描述要做出的选择和当前约束"></textarea></label>
+            <label>关键词<input name="keywords" maxlength="2000" placeholder="最多 8 个，用逗号分隔"></label>
+            <label class="check"><input name="include_knowledge" type="checkbox" checked>检索 SuperMew 知识库</label>
+            <label class="check"><input name="save" type="checkbox">保存结果与证据快照</label>
+            <label class="check consent"><input name="consent" type="checkbox" required>允许将本次问题及所选证据发送给已配置模型</label>
+            <div class="actions"><button class="primary" type="submit">运行决策</button><button id="cancel-decision" class="subtle" type="button" hidden>停止等待</button></div>
+            <p id="decision-status" class="status" role="status"></p>
+          </form>
+          <section class="panel"><div class="section-head"><h2>结果与证据</h2></div><div id="decision-result" class="empty">就绪。提交问题后在这里查看结论。</div></section>
+        </div>
+      </section>
+
+      <section id="view-history" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">DECISION HISTORY</p><h1>决策历史</h1></div>
+        <div class="columns"><section class="panel"><h2>已保存运行</h2><div id="history-list" class="list"></div><button id="history-next" class="subtle" hidden>下一页</button></section>
+          <section class="panel"><h2>运行详情</h2><div id="history-detail" class="empty">选择一条运行查看详情。</div>
+            <form id="feedback-form" class="form-stack separated" hidden>
+              <h3>提交本人反馈</h3><label>标题<input name="title" required maxlength="250"></label>
+              <label>反馈<textarea name="feedback" rows="3" required maxlength="2000"></textarea></label>
+              <label>发生日期<input name="occurred_on" type="date" required></label>
+              <label class="check"><input name="confirmed" type="checkbox" required>我确认提交这段反馈，进入待审核队列</label>
+              <button class="primary">提交反馈</button><p id="feedback-status" class="status" role="status"></p>
+            </form>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-cognition" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">COGNITION</p><h1>个人认知</h1></div>
+        <div class="columns"><section class="panel"><h2>当前正式版本</h2><div id="cognition-version"></div><h3>版本历史</h3><div id="version-list" class="list"></div>
+          <div id="version-detail"></div></section>
+          <section class="panel"><h2>检索认知</h2><form id="cognition-form" class="inline-form"><label>关键词<input name="query" maxlength="250" required></label><button class="primary">查询</button></form>
+            <div id="cognition-results"></div></section></div>
+      </section>
+
+      <section id="view-evolution" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">EVOLUTION</p><h1>认知进化</h1><p>审批、发布、回滚与恢复通过本人操作的本地 CLI 完成。</p></div>
+        <div class="columns"><section class="panel"><h2>候选规则</h2>
+          <label class="filter">状态<select id="proposal-filter"><option value="">全部</option><option>pending_review</option><option>approved_pending_publication</option><option>published</option><option>rejected</option><option>stale</option></select></label>
+          <div id="proposal-list" class="list"></div></section>
+          <section class="panel"><h2>候选与审核记录</h2><div id="proposal-detail" class="empty">选择候选查看正文与审核记录。</div>
+            <button id="preview" class="subtle" hidden>查看发布差异</button><div id="proposal-diff"></div></section></div>
+      </section>
+
+      <section id="view-memory" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">MEMORY</p><h1>长期记忆</h1><p>历史决定和未审核反馈均作为证据展示。</p></div>
+        <section class="panel"><form id="memory-form" class="inline-form"><label>关键词<input name="query" required maxlength="250"></label>
+          <label>记录类型<select name="kind"><option value="">全部</option><option value="decision">历史决策</option><option value="experience">经历</option><option value="feedback">反馈</option></select></label><button class="primary">查询</button></form>
+          <div id="memory-results"></div></section>
+      </section>
+
+      <section id="view-knowledge" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">KNOWLEDGE</p><h1>知识检索</h1><p>每次查询都由你发起，并发送给已配置的 SuperMew。</p></div>
+        <section class="panel"><form id="knowledge-form" class="inline-form"><label>查询<input name="query" required maxlength="2000"></label><button class="primary">检索</button></form>
+          <div id="knowledge-results"></div></section>
+      </section>
+
+      <section id="view-evaluation" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">EVALUATION</p><h1>认知评估</h1><p>查看已完成评估的聚合指标。评估执行、标签确认和评分保留在本地 CLI。</p></div>
+        <div class="columns"><section class="panel"><h2>评估运行</h2><div id="evaluation-list" class="list"></div></section>
+          <section class="panel"><h2>评估报告</h2><div id="evaluation-detail" class="empty">选择一条运行查看覆盖率和分母。</div></section></div>
+        <section class="panel separated"><h2>版本 A/B 比较</h2>
+          <form id="compare-form" class="inline-form"><label>运行 A<select name="a" required><option value="">选择运行</option></select></label>
+            <label>运行 B<select name="b" required><option value="">选择运行</option></select></label><button class="primary">比较</button></form><div id="compare-detail"></div></section>
+      </section>
+
+      <section id="view-system" data-page hidden>
+        <div class="page-heading"><p class="eyebrow">OPERATIONS</p><h1>系统运维</h1></div>
+        <div class="columns"><section class="panel"><div class="section-head"><h2>只读健康检查</h2><button id="refresh" class="subtle">刷新</button></div><div id="system-health"></div></section>
+          <section class="panel"><h2>本地操作</h2><dl class="ops-list"><dt>启动与停止</dt><dd>在本人终端启动工作台，使用 Ctrl+C 停止。</dd>
+            <dt>迁移与备份</dt><dd>在操作前停止写入，核对诊断结果。数据库迁移与恢复只通过本地运维流程执行。</dd>
+            <dt>认知治理</dt><dd>用既有 evolution 和 cognition CLI 审批、发布、恢复、回滚或导出。</dd></dl><div id="system-flags"></div></section></div>
+      </section>
+    </div>
+    <footer class="footer">DengCong OS <span>·</span> 本地工作台</footer>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,432 @@
+"""Authenticated local API and static private workbench shell."""
+import asyncio
+import json
+import logging
+import os
+import re
+from contextlib import suppress
+from pathlib import Path
+from time import monotonic
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.applications import Starlette
+from starlette.exceptions import HTTPException
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import Route
+
+from app.agent.service import InvalidModelAnswer, Request as DecisionRequest
+from app.application import services as default_services
+from app.cognition.service import PublicationError
+from app.evaluation.models import EvaluationError, check_text
+from app.evolution.models import ProposalStatus
+from app.evolution.service import _redact, require_evolution
+from app.evolution.store import EvolutionError
+from app.knowledge.supermew import KnowledgeUnavailable
+from app.ops.health import status
+from app.web.operations import Journal
+from app.web.security import CHALLENGE, SESSION, Security, WebConfig, WebError, forbidden
+
+SC = StringConstraints
+Text = Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=2000)]
+STATIC = Path(__file__).with_name("static")
+LOGGER = logging.getLogger("dengcong.web")
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store", "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
+}
+MAX_RESPONSE = 1_048_576
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class Login(Body):
+    token: Annotated[str, SC(min_length=1, max_length=128)]
+
+
+class Decide(Body):
+    question: Text
+    mode: Literal["assistant", "twin"]
+    keywords: list[Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=250)]] = Field(
+        default_factory=list, max_length=8,
+    )
+    include_knowledge: bool = True
+    authorize_model: bool = False
+    save_run: bool = False
+    authorize_save: bool = False
+    request_id: UUID | None = None
+
+
+class Feedback(Body):
+    title: Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=250)]
+    feedback: Text
+    occurred_on: Annotated[str, SC(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+    run_id: UUID
+    request_id: UUID
+    confirmed: bool = False
+
+
+class Knowledge(Body):
+    query: Text
+    top_k: int = Field(5, ge=1, le=10)
+
+
+def invalid() -> WebError:
+    return WebError(400, "invalid_input", "请求参数或格式无效。")
+
+
+async def body(request, schema):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 32768:
+            raise WebError(413, "body_too_large", "请求体超过上限。")
+        data.extend(chunk)
+    try:
+        return schema.model_validate_json(bytes(data))
+    except ValidationError:
+        raise invalid() from None
+
+
+def number(request, name, default, low, high):
+    values = request.query_params.getlist(name)
+    if not values:
+        return default
+    if len(values) != 1 or not re.fullmatch(r"[0-9]{1,5}", values[0]) or not low <= int(values[0]) <= high:
+        raise invalid()
+    return int(values[0])
+
+
+def parameter(request, name, *, max_length=250, required=True):
+    values = request.query_params.getlist(name)
+    if not values and not required:
+        return None
+    if len(values) != 1 or not 1 <= len(values[0].strip()) <= max_length:
+        raise invalid()
+    value = values[0].strip()
+    check_text(value)
+    return value
+
+
+def identifier(value):
+    try:
+        return str(UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise invalid() from None
+
+
+def safe_payload(value):
+    if isinstance(value, str):
+        return "".join(char for char in _redact(value) if char.isprintable() or char in "\n\t")
+    if isinstance(value, list):
+        return [safe_payload(item) for item in value]
+    if isinstance(value, dict):
+        return {safe_payload(key): safe_payload(item) for key, item in value.items()}
+    return value
+
+
+def output(value, status_code=200):
+    try:
+        result = JSONResponse(safe_payload(value), status_code=status_code)
+    except (TypeError, ValueError):
+        raise WebError(503, "invalid_response", "依赖返回了无法展示的数据。") from None
+    if len(result.body) > MAX_RESPONSE:
+        raise WebError(503, "response_limit", "结果超过展示上限，请缩小查询范围。")
+    return result
+
+
+def domain_error(error):
+    if isinstance(error, WebError):
+        return error
+    if isinstance(error, HTTPException):
+        return WebError(error.status_code, "not_found" if error.status_code == 404 else "method_not_allowed",
+                        "该接口不可用。")
+    if isinstance(error, KnowledgeUnavailable):
+        return WebError(503, "knowledge_unavailable", "SuperMew 当前不可用。", retryable=True)
+    if isinstance(error, InvalidModelAnswer):
+        return WebError(503, "model_invalid_output", "模型结果未通过格式或证据校验。")
+    if isinstance(error, ValidationError):
+        return invalid()
+    if isinstance(error, (PublicationError, EvaluationError, EvolutionError, ValueError)):
+        message = str(error).casefold()
+        if "not found" in message or "not on the managed ancestry" in message:
+            return WebError(404, "not_found", "未找到指定记录。")
+        if "disabled" in message or "authorization" in message:
+            return forbidden()
+        if "different content" in message or "baseline" in message or "not approved" in message:
+            return WebError(409, "conflict", "记录状态或基线已变化。")
+        if isinstance(error, PublicationError) and "recovery_required" in message:
+            return WebError(503, "recovery_required", "受管认知需要本地对账。")
+        if any(phrase in message for phrase in ("for snapshotting", "invalid evidence reference", "cited missing evidence")):
+            return WebError(503, "model_invalid_output", "模型结果未通过证据校验。")
+        if isinstance(error, PublicationError) or any(word in message for word in (
+            "unavailable", "configuration", "migration", "failed", "configure",
+        )):
+            return WebError(503, "dependency_unavailable", "所需依赖暂不可用。", retryable=True)
+        return invalid()
+    if isinstance(error, (TimeoutError, RuntimeError, SQLAlchemyError)):
+        return WebError(503, "dependency_unavailable", "依赖超时或暂不可用。", retryable=True)
+    return WebError(500, "internal_error", "请求未能完成。")
+
+
+async def until_disconnect(request, awaitable):
+    async def disconnected():
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(awaitable)
+    gone = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait((work, gone), return_when=asyncio.FIRST_COMPLETED)
+        if work in done:
+            return work.result()
+        raise WebError(499, "client_disconnected", "请求已断开。")
+    finally:
+        for task in (work, gone):
+            if not task.done():
+                task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+PUBLIC = {"/", "/static/workbench.css", "/static/workbench.js", "/health/live",
+          "/api/v1/auth/challenge", "/api/v1/auth/login"}
+
+
+class Boundary(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        request_id = str(uuid4())
+        started = monotonic()
+        error_code = None
+        try:
+            security = request.app.state.security
+            security.validate_transport(request)
+            if request.url.path not in PUBLIC:
+                ticket = security.get_session(request.cookies.get(SESSION))
+                if ticket is None:
+                    raise WebError(401, "authentication_required", "请先登录本地工作台。")
+                if request.method == "POST" and not security.csrf(request, ticket):
+                    raise forbidden()
+                request.state.ticket = ticket
+            response = await call_next(request)
+        except Exception as error:
+            failure = domain_error(error)
+            error_code = failure.code
+            response = JSONResponse({"error": {
+                "code": failure.code, "message": failure.message, "request_id": request_id,
+                "retryable": failure.retryable,
+            }}, status_code=failure.status)
+        response.headers.update(SECURITY_HEADERS)
+        response.headers["X-Request-ID"] = request_id
+        route = request.scope.get("endpoint")
+        LOGGER.info(json.dumps({
+            "request_id": request_id, "operation": getattr(route, "__name__", "unmatched"),
+            "duration_ms": round((monotonic() - started) * 1000), "status": response.status_code,
+            "error_code": error_code,
+        }))
+        return response
+
+
+async def http_error(_request, error):
+    raise error
+
+
+def create_app(config: WebConfig | None = None, *, services=default_services, clock=monotonic):
+    config = config or WebConfig.from_env()
+    security = Security(config, clock)
+    paid = asyncio.Lock()
+
+    async def shell(_request):
+        return FileResponse(STATIC / "index.html", media_type="text/html")
+
+    async def css(_request):
+        return FileResponse(STATIC / "workbench.css", media_type="text/css")
+
+    async def javascript(_request):
+        return FileResponse(STATIC / "workbench.js", media_type="text/javascript")
+
+    async def live(_request):
+        return output({"status": "ok"})
+
+    async def system_status(_request):
+        return output(await asyncio.to_thread(status, services))
+
+    async def ready(_request):
+        result = await asyncio.to_thread(status, services)
+        return output(result, 200 if result["ready"] else 503)
+
+    async def challenge(_request):
+        key, ticket = security.challenge()
+        response = output({"csrf_token": ticket.csrf})
+        response.set_cookie(CHALLENGE, key, max_age=90, path="/api/v1/auth", httponly=True, samesite="strict")
+        return response
+
+    async def login(request):
+        value = await body(request, Login)
+        key, ticket = security.login(request, value.token, request.cookies.get(CHALLENGE))
+        response = output({"csrf_token": ticket.csrf})
+        response.delete_cookie(CHALLENGE, path="/api/v1/auth", httponly=True, samesite="strict")
+        response.set_cookie(SESSION, key, max_age=config.session_seconds, httponly=True, samesite="strict")
+        return response
+
+    async def session(request):
+        return output({"csrf_token": request.state.ticket.csrf})
+
+    async def logout(request):
+        await body(request, Body)
+        security.logout(request.cookies.get(SESSION))
+        response = output({"signed_out": True})
+        response.delete_cookie(SESSION, httponly=True, samesite="strict")
+        return response
+
+    async def decisions(request):
+        return output(await asyncio.to_thread(
+            services.list_decision_runs, number(request, "limit", 20, 1, 50), number(request, "offset", 0, 0, 10000),
+        ))
+
+    async def decision_detail(request):
+        return output(await asyncio.to_thread(services.get_run, identifier(request.path_params["id"])))
+
+    async def decide(request):
+        data = await body(request, Decide)
+        if not data.authorize_model or os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
+            raise forbidden()
+        check_text(data.question)
+        check_text(data.keywords)
+        normalized = DecisionRequest(question=data.question, keywords=data.keywords, mode=data.mode,
+                                     include_knowledge=data.include_knowledge)
+        normalized.terms()
+        journal = None
+        operation_id = str(data.request_id) if data.request_id else None
+        if data.save_run:
+            if not data.authorize_save or operation_id is None:
+                raise forbidden()
+            require_evolution()
+            journal = await asyncio.to_thread(Journal, services)
+            existing = await asyncio.to_thread(journal.reserve, operation_id, "decision", normalized.model_dump(mode="json"))
+            if existing:
+                return output(await asyncio.to_thread(services.get_run, existing))
+        try:
+            if paid.locked():
+                raise WebError(429, "model_busy", "已有决策在运行，请稍后重试。", retryable=True)
+            async with paid:
+                security.model_call()
+                try:
+                    result = await until_disconnect(request, asyncio.wait_for(services.predict(normalized), timeout=80))
+                except TimeoutError:
+                    raise WebError(503, "model_timeout", "模型调用超时，请先检查历史再发起新决策。") from None
+        except Exception as error:
+            if journal and not (isinstance(error, WebError) and error.code == "client_disconnected"):
+                await asyncio.to_thread(journal.reject, operation_id)
+            raise
+        if journal:
+            try:
+                result = await asyncio.to_thread(journal.save, operation_id, normalized, result)
+            except EvolutionError:
+                await asyncio.to_thread(journal.reject, operation_id)
+                raise
+        return output(result)
+
+    async def feedback(request):
+        data = await body(request, Feedback)
+        if not data.confirmed or os.getenv("DENGCONG_ENABLE_FEEDBACK") != "1":
+            raise forbidden()
+        require_evolution()
+        check_text(data.title)
+        check_text(data.feedback)
+        payload = data.model_dump(mode="json", exclude={"request_id", "confirmed"})
+        await asyncio.to_thread(services.get_run, payload["run_id"])
+        journal = await asyncio.to_thread(Journal, services)
+        key = str(data.request_id)
+        existing = await asyncio.to_thread(journal.reserve, key, "feedback", payload)
+        if existing:
+            return output(await asyncio.to_thread(journal.get_feedback, existing))
+        try:
+            row = await asyncio.to_thread(journal.feedback, key, payload)
+        except (EvolutionError, ValueError):
+            await asyncio.to_thread(journal.reject, key)
+            raise
+        return output(row)
+
+    async def knowledge(request):
+        data = await body(request, Knowledge)
+        check_text(data.query)
+        security.knowledge_call()
+        try:
+            result = await until_disconnect(request, asyncio.wait_for(services.search_knowledge(data.query, data.top_k), timeout=50))
+        except (ValueError, KnowledgeUnavailable, TimeoutError):
+            raise WebError(503, "knowledge_unavailable", "SuperMew 当前不可用。", retryable=True) from None
+        return output(result)
+
+    async def memory(request):
+        kind = parameter(request, "kind", max_length=20, required=False)
+        if kind not in {None, "experience", "decision", "feedback"}:
+            raise invalid()
+        return output(await asyncio.to_thread(services.search_memory, parameter(request, "query"),
+                                              number(request, "limit", 10, 1, 20), kind=kind))
+
+    async def current(_request):
+        return output(await asyncio.to_thread(services.get_cognition_version))
+
+    async def cognition(request):
+        return output(await asyncio.to_thread(services.search_cognition, parameter(request, "query"),
+                                              number(request, "limit", 5, 1, 20)))
+
+    async def versions(request):
+        return output(await asyncio.to_thread(services.list_cognition_versions, number(request, "limit", 20, 1, 50)))
+
+    async def version(request):
+        return output(await asyncio.to_thread(services.get_cognition_version_detail, identifier(request.path_params["id"])))
+
+    async def proposals(request):
+        raw = parameter(request, "status", max_length=48, required=False)
+        proposal_status = TypeAdapter(ProposalStatus).validate_python(raw) if raw else None
+        result = await asyncio.to_thread(services.list_cognition_proposals, proposal_status,
+                                         number(request, "limit", 10, 1, 50))
+        fields = ("proposal_id", "status", "effective", "effective_status", "created_at", "reviewed_at")
+        return output({"proposals": [{name: row[name] for name in fields if name in row}
+                                     for row in result["proposals"]]})
+
+    async def proposal(request):
+        return output(await asyncio.to_thread(services.get_cognition_proposal, identifier(request.path_params["id"])))
+
+    async def preview(request):
+        return output(await asyncio.to_thread(services.preview_cognition_publication, identifier(request.path_params["id"])))
+
+    async def evaluations(request):
+        return output(await asyncio.to_thread(services.list_evaluation_runs, number(request, "limit", 20, 1, 50)))
+
+    async def report(request):
+        return output(await asyncio.to_thread(services.get_evaluation_report, identifier(request.path_params["id"])))
+
+    async def compare(request):
+        return output(await asyncio.to_thread(services.compare_evaluation_runs,
+                                              identifier(parameter(request, "a")), identifier(parameter(request, "b"))))
+
+    routes = [Route(path, endpoint, methods=[method]) for method, path, endpoint in (
+        ("GET", "/", shell), ("GET", "/static/workbench.css", css), ("GET", "/static/workbench.js", javascript),
+        ("GET", "/health/live", live), ("GET", "/health/ready", ready),
+        ("GET", "/api/v1/auth/challenge", challenge), ("POST", "/api/v1/auth/login", login),
+        ("GET", "/api/v1/auth/session", session), ("POST", "/api/v1/auth/logout", logout),
+        ("GET", "/api/v1/system/status", system_status),
+        ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
+        ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/feedback", feedback),
+        ("GET", "/api/v1/memory", memory), ("POST", "/api/v1/knowledge/search", knowledge),
+        ("GET", "/api/v1/cognition/current", current), ("GET", "/api/v1/cognition/search", cognition),
+        ("GET", "/api/v1/cognition/versions", versions), ("GET", "/api/v1/cognition/versions/{id}", version),
+        ("GET", "/api/v1/cognition/proposals", proposals), ("GET", "/api/v1/cognition/proposals/{id}", proposal),
+        ("GET", "/api/v1/cognition/proposals/{id}/preview", preview),
+        ("GET", "/api/v1/evaluation/runs", evaluations), ("GET", "/api/v1/evaluation/runs/{id}/report", report),
+        ("GET", "/api/v1/evaluation/compare", compare),
+    )]
+    app = Starlette(debug=False, routes=routes, exception_handlers={HTTPException: http_error})
+    app.router.redirect_slashes = False
+    app.state.security = security
+    app.add_middleware(Boundary)
+    return app

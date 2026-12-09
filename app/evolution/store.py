@@ -1,5 +1,5 @@
 """Persistence for snapshots, proposals, and atomic review events."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -67,9 +67,9 @@ class EvolutionStore:
             raise EvolutionError("Evolution database operation failed; check configuration and migration") from None
 
     def save_run(self, *, mode: str, inputs: dict, judgment: dict, sources: dict,
-                 cognition_hash: str | None, cognition_git_commit: str | None) -> str:
+                 cognition_hash: str | None, cognition_git_commit: str | None, session: Session | None = None) -> str:
         run_id = str(uuid4())
-        with self._session() as session:
+        with (nullcontext(session) if session is not None else self._session()) as session:
             session.add(DecisionRun(
                 id=run_id, mode=mode, inputs=inputs, judgment=judgment, sources=sources,
                 cognition_hash=cognition_hash, cognition_git_commit=cognition_git_commit,

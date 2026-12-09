@@ -198,7 +198,7 @@ def _version_id(value: object) -> str | None:
     return value if isinstance(value, str) and VERSION_ID.fullmatch(value) else None
 
 
-def save_decision(store: EvolutionStore, request: Request, result: dict) -> str:
+def save_decision(store: EvolutionStore, request: Request, result: dict, *, session=None) -> str:
     try:
         judgment = SnapshotJudgment.model_validate(result["judgment"]).model_dump()
         raw_sources = {name: SourceResult.model_validate(result["sources"][name]) for name in SOURCE_NAMES}
@@ -255,12 +255,14 @@ def save_decision(store: EvolutionStore, request: Request, result: dict) -> str:
         mode=request.mode, inputs=inputs, judgment=judgment, sources=sources,
         cognition_hash=_version_id(version.get("content_sha256")),
         cognition_git_commit=_version_id(version.get("git_commit")),
+        **({"session": session} if session is not None else {}),
     )
 
 
 def record_evolution_feedback(
     store: EvolutionStore, *, title: str, feedback: str, occurred_on: date,
     run_id: str | None, feedback_type: str | None, request_id: str | None,
+    source: str = "mcp_client_unverified", session=None,
 ) -> dict:
     if _redact(title) != title or _redact(feedback) != feedback:
         raise EvolutionError("Remove credentials from feedback before recording it")
@@ -285,8 +287,9 @@ def record_evolution_feedback(
         details["request_id"] = safe_text(request_id, 64)
     try:
         saved = MemoryStore(store.engine).add(
-            kind="feedback", title=title, body=feedback, source="mcp_client_unverified",
+            kind="feedback", title=title, body=feedback, source=source,
             occurred_on=occurred_on, details=details, record_id=record_id,
+            session=session,
         )
     except ValueError as error:
         # MemoryStore's validation errors contain field names and limits, never field values.

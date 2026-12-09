@@ -61,6 +61,10 @@ class Model(Protocol):
     async def generate(self, system: str, payload: str) -> str: ...
 
 
+class InvalidModelAnswer(RuntimeError):
+    """The decision answer failed schema or evidence validation."""
+
+
 def _item(id: str, kind: str, text: str, source: dict) -> Evidence:
     return Evidence(id=id, kind=kind, text=text[:1800], source=source, truncated=len(text)>1800)
 
@@ -156,10 +160,10 @@ def validate_answer(raw: str, sources: dict[str, SourceResult], mode: Mode) -> J
     try:
         result = Judgment.model_validate_json(cleaned)
     except ValidationError:
-        raise RuntimeError('Decision model did not return the required JSON schema') from None
+        raise InvalidModelAnswer('Decision model did not return the required JSON schema') from None
     allowed = {e.id for s in sources.values() for e in s.items}
     if not set(result.evidence_ids) <= allowed:
-        raise RuntimeError('Decision model cited an unknown evidence ID')
+        raise InvalidModelAnswer('Decision model cited an unknown evidence ID')
     if not allowed or not result.evidence_ids or (mode=='twin' and not any(e.startswith(('C','M')) for e in result.evidence_ids)):
         result.confidence = 'low'
         result.uncertainties.append('个人认知或引用证据不足，不能将结论视为本人真实判断。' if mode=='twin' else '缺少有效引用，结论仅为一般性分析。')

@@ -4,6 +4,10 @@ DengCong OS 是运行在本地的个人认知与决策 MCP 服务。客户端可
 
 决策可以按用户要求保存，保存后可关联反馈并生成认知更新候选。候选通过本地 CLI 审核，批准后进入待发布状态。V0.6 支持私有 Git 版本、完整发布差异、人工发布与恢复、历史回滚和脱敏导出。默认继续读取 legacy Skill。迁移、受管配置、CLI 和 MCP 验收见 [V0.6 发布与运维](docs/publication-v0.6.md)。
 
+## V1.0 本地工作台
+
+首次使用先备份并执行显式迁移，再由本人开启本地 Web。运行命令、恢复演练与真人验收见 [工作台部署手册](docs/workbench-v1.0.md)，接口和鉴权见 [HTTP API](docs/workbench-api-v1.md)。原有 STDIO MCP 继续独立运行。
+
 ## 本地启动
 
 在 macOS 或 Linux 上安装 uv，然后在项目根目录执行。项目通过 `.python-version` 默认使用 Python 3.11。
