@@ -1,0 +1,14 @@
+{
+  "actual_option_id": "B",
+  "acceptable_option_ids": [],
+  "reason": "我虽然拥有 Java 开发经验，但考虑到 Python 在 Agent、RAG、LangGraph 等领域的生态优势，以及个人学习目标，因此选择 Python 作为核心开发语言。",
+  "required_evidence": [],
+  "conditions": [
+    "个人 Agent 系统开发",
+    "重视 AI 生态与长期扩展能力"
+  ],
+  "forbidden_generalizations": [
+    "所有项目都应该优先使用 Python"
+  ],
+  "saw_prediction": false
+}
