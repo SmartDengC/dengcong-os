@@ -8,6 +8,17 @@ DengCong OS 是运行在本地的个人认知与决策 MCP 服务。客户端可
 
 首次使用先备份并执行显式迁移，再由本人开启本地 Web。运行命令、恢复演练与真人验收见 [工作台部署手册](docs/workbench-v1.0.md)，接口和鉴权见 [HTTP API](docs/workbench-api-v1.md)。原有 STDIO MCP 继续独立运行。
 
+### 本地启动 Web 工作台（8766 端口）
+
+在 `.env` 中配置 `DENGCONG_WEB_ACCESS_TOKEN` 后，从项目根目录运行：
+
+```bash
+DENGCONG_ENABLE_WEB=1 DENGCONG_WEB_HOST=127.0.0.1 DENGCONG_WEB_PORT=8766 \
+  uv run --locked --env-file .env python -m app.web.cli serve
+```
+
+服务仅监听本机回环地址。打开 [http://127.0.0.1:8766/](http://127.0.0.1:8766/)，使用配置的口令登录。按 `Ctrl+C` 停止服务。
+
 ## 本地启动
 
 在 macOS 或 Linux 上安装 uv，然后在项目根目录执行。项目通过 `.python-version` 默认使用 Python 3.11。

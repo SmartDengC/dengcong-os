@@ -21,6 +21,7 @@ from starlette.routing import Route
 from app.agent.service import InvalidModelAnswer, Request as DecisionRequest
 from app.application import services as default_services
 from app.cognition.service import PublicationError
+from app.cognition.store import reviewed_data_digest
 from app.evaluation.models import EvaluationError, check_text
 from app.evolution.models import ProposalStatus
 from app.evolution.service import _redact, require_evolution
@@ -98,7 +99,7 @@ def number(request, name, default, low, high):
     values = request.query_params.getlist(name)
     if not values:
         return default
-    if len(values) != 1 or not re.fullmatch(r"[0-9]{1,5}", values[0]) or not low <= int(values[0]) <= high:
+    if len(values) != 1 or not re.fullmatch(r"[0-9]{1,8}", values[0]) or not low <= int(values[0]) <= high:
         raise invalid()
     return int(values[0])
 
@@ -161,8 +162,11 @@ def domain_error(error):
             return forbidden()
         if "different content" in message or "baseline" in message or "not approved" in message:
             return WebError(409, "conflict", "记录状态或基线已变化。")
+        if any(word in message for word in ("already been", "only pending", "changed after", "review it again",
+                                            "already running", "no longer matches")):
+            return WebError(409, "conflict", "记录或计划已变化，请刷新后重试。")
         if isinstance(error, PublicationError) and "recovery_required" in message:
-            return WebError(503, "recovery_required", "受管认知需要本地对账。")
+            return WebError(503, "recovery_required", "受管认知需要核对。请打开发布恢复。")
         if any(phrase in message for phrase in ("for snapshotting", "invalid evidence reference", "cited missing evidence")):
             return WebError(503, "model_invalid_output", "模型结果未通过证据校验。")
         if isinstance(error, PublicationError) or any(word in message for word in (
@@ -238,6 +242,8 @@ async def http_error(_request, error):
 
 
 def create_app(config: WebConfig | None = None, *, services=default_services, clock=monotonic):
+    from app.web.governance_routes import governance_routes
+
     config = config or WebConfig.from_env()
     security = Security(config, clock)
     paid = asyncio.Lock()
@@ -394,7 +400,8 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
                                      for row in result["proposals"]]})
 
     async def proposal(request):
-        return output(await asyncio.to_thread(services.get_cognition_proposal, identifier(request.path_params["id"])))
+        value = await asyncio.to_thread(services.get_cognition_proposal, identifier(request.path_params["id"]))
+        return output({**value, "proposal_digest": reviewed_data_digest(value)})
 
     async def preview(request):
         return output(await asyncio.to_thread(services.preview_cognition_publication, identifier(request.path_params["id"])))
@@ -425,7 +432,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("GET", "/api/v1/evaluation/runs", evaluations), ("GET", "/api/v1/evaluation/runs/{id}/report", report),
         ("GET", "/api/v1/evaluation/compare", compare),
     )]
-    app = Starlette(debug=False, routes=routes, exception_handlers={HTTPException: http_error})
+    extra_routes, lifespan = governance_routes(services, security)
+    app = Starlette(debug=False, routes=routes + extra_routes, lifespan=lifespan,
+                    exception_handlers={HTTPException: http_error})
     app.router.redirect_slashes = False
     app.state.security = security
     app.add_middleware(Boundary)

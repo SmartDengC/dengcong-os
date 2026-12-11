@@ -32,6 +32,7 @@
       <button data-view="overview" aria-current="page"><span aria-hidden="true">◈</span>概览</button>
       <button data-view="decision"><span aria-hidden="true">⌁</span>双模式决策</button>
       <button data-view="history"><span aria-hidden="true">≡</span>决策历史</button>
+      <button data-view="feedback"><span aria-hidden="true">☷</span>反馈管理</button>
       <span class="nav-label">认知与证据</span>
       <button data-view="cognition"><span aria-hidden="true">◇</span>个人认知</button>
       <button data-view="evolution"><span aria-hidden="true">⤴</span>认知进化</button>
@@ -98,7 +99,37 @@
               <label>发生日期<input name="occurred_on" type="date" required></label>
               <label class="check"><input name="confirmed" type="checkbox" required>我确认提交这段反馈，进入待审核队列</label>
               <button class="primary">提交反馈</button><p id="feedback-status" class="status" role="status"></p>
+              <button id="open-feedback" class="subtle" type="button" hidden>查看这条反馈</button>
             </form>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-feedback" data-page hidden>
+        <div class="page-heading"><h1>反馈管理</h1></div>
+        <div class="columns">
+          <section class="panel">
+            <form id="feedback-search" class="form-stack">
+              <label>关键词<input name="q" maxlength="250"></label>
+              <label>分析状态<select name="status">
+                <option value="">全部</option><option value="unanalysed">未分析</option>
+                <option value="queued">排队中</option><option value="running">分析中</option>
+                <option value="candidate">已生成候选</option><option value="no_change">无需修改</option>
+                <option value="insufficient_evidence">证据不足</option><option value="failed">分析失败</option>
+                <option value="interrupted">分析中断</option>
+              </select></label>
+              <button class="primary" type="submit">搜索反馈</button>
+            </form>
+            <div id="feedback-list" class="list separated"></div>
+            <div class="actions"><button id="feedback-prev" type="button" class="subtle" hidden>上一页</button>
+              <button id="feedback-next" type="button" class="subtle" hidden>下一页</button></div>
+          </section>
+          <section class="panel"><h2>反馈详情</h2><div id="feedback-detail" class="empty">选择一条反馈。</div>
+            <form id="analysis-form" class="form-stack separated" hidden>
+              <label class="check"><input name="authorize" type="checkbox" required>允许将反馈及关联证据发送给已配置模型</label>
+              <button id="start-analysis" type="submit" class="primary">分析反馈</button>
+            </form>
+            <p id="analysis-status" class="status" role="status"></p>
           </section>
         </div>
       </section>
@@ -112,12 +143,30 @@
       </section>
 
       <section id="view-evolution" data-page hidden>
-        <div class="page-heading"><p class="eyebrow">EVOLUTION</p><h1>认知进化</h1><p>审批、发布、回滚与恢复通过本人操作的本地 CLI 完成。</p></div>
+        <div class="page-heading"><p class="eyebrow">EVOLUTION</p><h1>认知进化</h1>
+          <button id="recovery-open" type="button" class="subtle">发布恢复</button></div>
         <div class="columns"><section class="panel"><h2>候选规则</h2>
           <label class="filter">状态<select id="proposal-filter"><option value="">全部</option><option>pending_review</option><option>approved_pending_publication</option><option>published</option><option>rejected</option><option>stale</option></select></label>
           <div id="proposal-list" class="list"></div></section>
           <section class="panel"><h2>候选与审核记录</h2><div id="proposal-detail" class="empty">选择候选查看正文与审核记录。</div>
-            <button id="preview" class="subtle" hidden>查看发布差异</button><div id="proposal-diff"></div></section></div>
+            <form id="review-form" class="form-stack separated" hidden>
+              <label>审核决定<select name="decision" required>
+                <option value="">请选择</option><option value="approve">批准</option><option value="reject">拒绝</option>
+              </select></label>
+              <label>本人审核理由<textarea name="reason" maxlength="1000" required></textarea></label>
+              <label>治理凭证<input name="credential" type="password" maxlength="128" autocomplete="off" required></label>
+              <button class="primary" type="submit">提交审核</button>
+            </form>
+            <button id="preview" class="subtle" type="button" hidden>查看发布差异</button><div id="proposal-diff"></div>
+            <form id="publication-form" class="form-stack separated" hidden>
+              <label>输入确认文本 <strong id="confirmation-phrase"></strong>
+                <input name="confirmation" maxlength="100" autocomplete="off" required></label>
+              <label>本人操作理由<textarea name="reason" maxlength="1000" required></textarea></label>
+              <label>治理凭证<input name="credential" type="password" maxlength="128" autocomplete="off" required></label>
+              <button id="confirm-publication" class="primary" type="submit">确认发布</button>
+            </form>
+            <p id="governance-status" class="status" role="status"></p><div id="publication-result"></div>
+          </section></div>
       </section>
 
       <section id="view-memory" data-page hidden>
@@ -147,7 +196,7 @@
         <div class="columns"><section class="panel"><div class="section-head"><h2>只读健康检查</h2><button id="refresh" class="subtle">刷新</button></div><div id="system-health"></div></section>
           <section class="panel"><h2>本地操作</h2><dl class="ops-list"><dt>启动与停止</dt><dd>在本人终端启动工作台，使用 Ctrl+C 停止。</dd>
             <dt>迁移与备份</dt><dd>在操作前停止写入，核对诊断结果。数据库迁移与恢复只通过本地运维流程执行。</dd>
-            <dt>认知治理</dt><dd>用既有 evolution 和 cognition CLI 审批、发布、恢复、回滚或导出。</dd></dl><div id="system-flags"></div></section></div>
+            <dt>认知治理</dt><dd>工作台支持审核、发布与发布恢复。回滚与导出使用运维命令。</dd></dl><div id="system-flags"></div></section></div>
       </section>
     </div>
     <footer class="footer">DengCong OS <span>·</span> 本地工作台</footer>

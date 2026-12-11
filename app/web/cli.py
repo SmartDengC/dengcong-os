@@ -14,7 +14,7 @@ from app.application import services
 from app.cognition.repository import safe_absolute
 from app.cognition.service import PublicationError
 from app.ops.health import backup_manifest, status
-from app.web.operations import migrate, pending, reconcile
+from app.web.operations import SCHEMA_REVISION, migrate, pending, reconcile
 from app.web.security import WebConfig, WebError
 from app.web.server import LOGGER, create_app
 
@@ -49,11 +49,12 @@ def main(argv=None):
                 raise ValueError("This operation requires a local interactive terminal")
             engine = services.engine_factory()
             if args.command == "init":
-                _write({"schema_revision": 1, "database_dialect": engine.dialect.name})
-                if input("Type 'init web-schema-1' to confirm: ") != "init web-schema-1":
+                _write({"schema_revision": SCHEMA_REVISION, "database_dialect": engine.dialect.name})
+                confirmation = f"init web-schema-{SCHEMA_REVISION}"
+                if input(f"Type '{confirmation}' to confirm: ") != confirmation:
                     raise ValueError("Operation cancelled")
                 migrate(engine)
-                _write({"initialized": True, "schema_revision": 1})
+                _write({"initialized": True, "schema_revision": SCHEMA_REVISION})
             else:
                 request_id = str(args.request_id)
                 confirmation = f"reconcile {request_id}"

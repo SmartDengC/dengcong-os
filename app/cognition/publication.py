@@ -346,6 +346,54 @@ class PublicationService:
                 "head": self.repo.head(permit_missing=True),
             }
 
+    def publication_receipt(self, plan_digest: str) -> dict | None:
+        with self.store.tx() as session:
+            operation = session.scalar(select(PublicationOperation).where(
+                PublicationOperation.idempotency_key == plan_digest,
+            ))
+            if operation is None:
+                return None
+            result = {"operation_id": operation.id, "state": operation.state, "error_code": operation.error_code}
+            if operation.state == "finalized":
+                current = self._current(session)
+                version = self._ancestor(operation.manifest["version_id"], current, session)
+                result["version"] = version_metadata(version)
+            return result
+
+    def recovery_preview(self, operation_id: str) -> dict:
+        with self.store.tx() as session:
+            self.store.ensure_ready(session)
+            op = session.get(PublicationOperation, operation_id)
+            if op is None or op.manifest["operation_type"] != "publish":
+                raise PublicationError("Publication operation not found")
+            head = self.repo.head(permit_missing=True)
+            return {
+                "operation_id": op.id, "plan_digest": op.plan_digest, "head": head, "state": op.state,
+                "expected_git_commit": op.expected_git_commit, "new_git_commit": op.new_git_commit,
+                "version_number": op.manifest["version_number"],
+                "recovery_action": self._recovery_action(session, op, head),
+            }
+
+    def _recovery_action(self, session, op, head):
+        if op.active_slot is None:
+            return "closed"
+        previous = self.store.latest(session)
+        if (previous.git_commit if previous else None) != op.expected_git_commit:
+            return "blocked"
+        if head == op.expected_git_commit:
+            if previous is not None:
+                self.store.check_projection(session, self.repo.read(head), previous)
+            return "cancel"
+        if head is None or head != op.new_git_commit:
+            return "blocked"
+        version = self.repo.read(head)
+        if (str(version.manifest.operation_id) != op.id or op.manifest != version.manifest.model_dump(mode="json")
+                or version.manifest.parent_git_commit != op.expected_git_commit):
+            return "blocked"
+        if previous is not None:
+            self.store.check_projection(session, self.repo.read(previous.git_commit), previous)
+        return "finalize"
+
     def doctor(self) -> dict:
         try:
             with self.store.tx() as session:
@@ -394,6 +442,10 @@ class PublicationService:
                         raise PublicationError("recovery_required: finalized version is no longer an ancestor")
                     if head != expected["head"] or op.state != expected["state"]:
                         raise PublicationError("Recovery plan changed; review it again")
+                    if "recovery_action" in expected:
+                        action = self._recovery_action(session, op, head)
+                        if action not in ("cancel", "finalize") or action != expected["recovery_action"]:
+                            raise PublicationError("Recovery plan changed; review it again")
                     if op.active_slot is None:
                         return {"operation_id": operation_id, "state": op.state}
                     reconciliation_started = True

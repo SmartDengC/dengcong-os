@@ -48,6 +48,31 @@
 }
 ~~~
 
-保存需要额外明确 authorize_save=true 及 request_id UUID。反馈需要保存的 run_id 和 confirmed=true。请求编号应该为当前操作生成，并在明确重试时保持原值。Web 写入不会修改候选审核或发布状态。Web 无认知审批、发布、回滚、恢复、导出、评估执行或标签接口。
+保存需要额外明确 authorize_save=true 及 request_id UUID。反馈需要保存的 run_id 和 confirmed=true。请求编号应该为当前操作生成，并在明确重试时保持原值。反馈提交保存原始证据；审核、发布与恢复使用独立的治理端点。回滚、导出与评估写入沿用现有运维入口。
 
 普通错误正文为 {"error":{"code":"invalid_input","message":"请求参数或格式无效。","request_id":"生成的编号","retryable":false}}。错误码覆盖 400 输入/Host、401 认证、403 授权、404 记录或路由、409 冲突或已尝试、413 大小限制、415 媒体类型、429 限流、503 依赖未就绪。请求体上限 32 KiB，响应上限 1 MiB。恢复失败时，先核对既有记录再决定是否产生新请求。
+
+## V1.1 反馈分析与治理
+
+以下路径以 `/api/v1` 开头。业务写入使用现有同源 JSON 和 CSRF 校验。写入的 `request_id` 是 UUID；等待结果或响应丢失时保留原编号，新一次人工操作使用新编号。
+
+| 方法 | 路径 | 参数及返回 |
+| --- | --- | --- |
+| GET | `/feedback` | `q`、`status`、`limit`（默认 20，上限 50）、`offset`。返回 `feedback` 及 `next_offset`。 |
+| GET | `/feedback/{id}` | `limit`（默认 10，上限 20）、`offset`。返回原反馈、关联决策、分析尝试、候选及下一页位置。老反馈可无关联决策。 |
+| POST | `/feedback/{id}/analyses` | `request_id`、`authorize_model: true`、`reanalyze`。排队或运行中返回 202 和 `attempt_id`。同一编号的已完成尝试返回 200。 |
+| GET | `/feedback/{id}/analyses/{attempt}` | 状态、调用计数、分析报告、错误及生成的候选 ID。 |
+| POST | `/auth/governance/verify` | `token`、`action`。审核使用 `review`。发布和恢复使用 `publish` 或 `recover`，另需绑定 `target` 和 `digest`，返回 `confirmation_token` 与有效秒数。 |
+| POST | `/cognition/proposals/{id}/review` | `request_id`、`decision`（`approve` 或 `reject`）、`reason`、`digest`、`baseline_version_id`。候选摘要取自候选详情的 `proposal_digest`。返回治理回执和审核事件。 |
+| GET | `/cognition/proposals/{id}/publication-plan` | 返回完整计划元数据，包含当前版本、目标版本、`plan_digest` 和 `confirmation_text`。后续 Diff 页传 `offset=next_offset` 和 `digest=plan_digest`，直至 `next_offset` 为 null。原有 `/preview` 维持有界预览契约。 |
+| POST | `/cognition/proposals/{id}/publish` | `request_id`、`reason`、`digest`、`confirmation_text`、`confirmation_token`。绑定发布计划摘要，返回操作回执及完成后的版本。 |
+| GET | `/cognition/publications` | 返回当前一致性检查结果，以及存在时需恢复的操作与相关 Git 提交。 |
+| GET | `/cognition/publications/{id}/recovery-plan` | 返回原计划、实际与预期 Git 引用、准备状态、目标版本、`recovery_action`、`recovery_digest` 和确认文本。 |
+| POST | `/cognition/publications/{id}/recover` | 确认字段同发布。`digest` 使用 `recovery_digest`，凭证验证动作使用 `recover`。 |
+| GET | `/governance/operations/{id}` | 按请求编号读取审核、发布或恢复回执。 |
+
+反馈筛选支持 `unanalysed`、`queued`、`running`、`candidate`、`no_change`、`insufficient_evidence`、`failed`、`interrupted`。每次尝试保留错误或结构化结果。原反馈的 `status` 是证据原有审核状态。重新分析另建尝试，之前的候选及审核仍可查。
+
+对部分提交，发布回执可能返回 `recovery_required`，其原始操作状态以 `result.state` 为准。恢复计划只有 `cancel` 和 `finalize` 可执行。相同 `request_id` 和业务请求返回已有回执；改写同一编号的内容返回 `idempotency_conflict`。确认凭证在服务端消费，不能用于另一个请求。相同摘要的剩余 Diff 页若基线变化返回 `stale_plan`，需要重新看完整预览。
+
+写入关闭、验证失败或操作凭证不匹配返回 403。状态、基线和计划冲突返回 409。操作未能安全执行时，优先查询回执和发布恢复状态。分析调用预算耗尽保留在尝试报告中，错误码为 `budget_exhausted`。

@@ -251,3 +251,25 @@ def test_concurrent_replay_claims_only_one_model_call(web):
     assert len(model.calls) == 1
     with engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(DecisionRun)) == 1
+
+
+def test_feedback_index_and_analysis_write_gate(web):
+    client, _, _, _, _, _ = web
+    assert client.get("/api/v1/feedback").status_code == 401
+    headers = auth_headers(client)
+    assert client.get("/api/v1/feedback").json()["feedback"] == []
+    run = client.post("/api/v1/decisions", headers=headers, json=decision(
+        save_run=True, authorize_save=True, request_id=str(uuid4()),
+    )).json()
+    feedback = client.post("/api/v1/feedback", headers=headers, json={
+        "title": "发布实验", "feedback": "先验证受管版本", "occurred_on": "2026-12-11",
+        "request_id": str(uuid4()), "run_id": run["run_id"], "confirmed": True,
+    }).json()
+    rows = client.get("/api/v1/feedback?q=发布&status=unanalysed").json()["feedback"]
+    assert [item["id"] for item in rows] == [feedback["id"]]
+    detail = client.get(f"/api/v1/feedback/{feedback['id']}").json()
+    assert detail["decision"]["run_id"] == run["run_id"]
+    assert detail["feedback"]["status"] == feedback["status"]
+    assert client.post(f"/api/v1/feedback/{feedback['id']}/analyses", headers=headers, json={
+        "request_id": str(uuid4()), "authorize_model": True,
+    }).status_code == 403

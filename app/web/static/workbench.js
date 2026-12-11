@@ -1,10 +1,12 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
-const state = {csrf: null, epoch: 0, run: null, proposal: null, next: null, abort: null, receipt: new WeakMap()};
+const state = {csrf: null, epoch: 0, run: null, proposal: null, next: null, abort: null, receipt: new WeakMap(), feedback: null, feedbackPage: 0, feedbackNext: null, poll: null, plan: null};
 const labels = {ok: "正常", unavailable: "不可用", degraded: "部分可用", not_tested: "未探测",
   not_configured: "未配置", recovery_required: "需恢复", skipped: "已跳过", empty: "无匹配",
   pending_review: "待审核", approved_pending_publication: "待发布", published: "曾发布", rejected: "已拒绝", stale: "已过期"};
+const analysisLabels = {unanalysed: "未分析", queued: "排队中", running: "分析中", candidate: "已生成候选",
+  no_change: "无需修改", insufficient_evidence: "证据不足", failed: "分析失败", interrupted: "分析中断"};
 const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识"};
 const checkNames = {database: "数据库", core_schema: "核心数据表", publication_schema: "发布账本",
   evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "SuperMew"};
@@ -95,6 +97,8 @@ async function api(path, body, signal) {
 function resetSession(note = "") {
   state.epoch++;
   state.abort?.abort();
+  clearTimeout(state.poll);
+  state.feedback = null; state.plan = null;
   state.abort = null;
   state.csrf = null; state.run = null; state.proposal = null; state.next = null; state.receipt = new WeakMap();
   byId("workspace").hidden = true;
@@ -102,11 +106,13 @@ function resetSession(note = "") {
   byId("token").value = "";
   for (const form of document.querySelectorAll("#workspace form")) form.reset();
   for (const id of ["decision-result", "history-detail", "proposal-detail", "proposal-diff", "version-detail",
-    "cognition-results", "memory-results", "knowledge-results", "evaluation-detail", "compare-detail"]) {
+    "cognition-results", "memory-results", "knowledge-results", "evaluation-detail", "compare-detail",
+    "feedback-list", "feedback-detail", "publication-result"]) {
     message(byId(id), "暂无可展示的内容。");
   }
   byId("feedback-form").hidden = true;
-  byId("preview").hidden = true;
+  for (const id of ["preview", "review-form", "publication-form", "analysis-form", "open-feedback"]) byId(id).hidden = true;
+  for (const id of ["analysis-status", "governance-status"]) status(id, "");
   status("login-status", note, note ? "error" : "");
 }
 function openWorkspace() {
@@ -221,6 +227,8 @@ async function loadHistoryDetail(id) {
   const form = byId("feedback-form");
   form.reset(); form.hidden = true;
   status("feedback-status", "");
+  byId("open-feedback").hidden = true;
+  byId("open-feedback").onclick = null;
   const target = byId("history-detail");
   message(target, "正在读取运行详情…");
   try {
@@ -252,31 +260,162 @@ async function cognition() {
       }));
   } catch (error) { message(list, error.message, true); }
 }
+async function feedbackList(offset = 0) {
+  const list = byId("feedback-list"), form = byId("feedback-search");
+  const params = new URLSearchParams({offset});
+  for (const field of ["q", "status"]) {
+    if (formValue(form, field).trim()) params.set(field, formValue(form, field).trim());
+  }
+  const result = await api("/feedback?" + params);
+  resultList(list, result.feedback, (parent, item) => rowButton(parent, item.title,
+    analysisLabels[item.analysis_status] + " · " + item.occurred_on, () => feedbackDetail(item.id)));
+  state.feedbackPage = offset;
+  state.feedbackNext = result.next_offset;
+  byId("feedback-prev").hidden = offset === 0;
+  byId("feedback-next").hidden = result.next_offset === null;
+}
+function showFeedback(id) {
+  navigate("feedback");
+  return feedbackDetail(id);
+}
+async function feedbackDetail(id, offset = 0) {
+  state.feedback = id;
+  clearTimeout(state.poll);
+  const node = byId("feedback-detail"), form = byId("analysis-form");
+  form.hidden = true;
+  try {
+    const result = await api("/feedback/" + encodeURIComponent(id) + "?offset=" + offset);
+    if (state.feedback !== id || byId("view-feedback").hidden) return;
+    clear(node);
+    node.append(element("h3", result.feedback.title), element("p", result.feedback.body, "text-block"));
+    meta(node, [["发生日期", result.feedback.occurred_on], ["反馈审核状态", labels[result.feedback.status] || result.feedback.status]]);
+    if (result.decision) rowButton(node, "查看关联决策", mode(result.decision.mode), () => {
+      navigate("history"); loadHistoryDetail(result.decision.run_id);
+    });
+    node.append(element("h3", "分析记录"));
+    if (!result.attempts.length) node.append(element("p", "暂无分析尝试。"));
+    for (const attempt of result.attempts) {
+      const label = analysisLabels[attempt.status];
+      row(node, label, time(attempt.created_at));
+      if (attempt.error) node.append(element("p", attempt.error.message));
+      for (const [key, value] of Object.entries(attempt.report?.analysis || {})) {
+        const names = {assessment: "分析判断", conditions: "适用条件", uncertainties: "不确定性"};
+        if (value && names[key]) detail(node, names[key], [value].flat().join("\n"));
+      }
+      detail(node, "分析结论", attempt.report?.result?.rationale);
+      if (attempt.proposal_id) rowButton(node, "查看候选", label, () => showProposal(attempt.proposal_id));
+    }
+    for (const item of result.proposals.filter((p) => !result.attempts.some((a) => a.proposal_id === p.proposal_id))) {
+      rowButton(node, "查看关联候选", labels[item.status] || item.status, () => showProposal(item.proposal_id));
+    }
+    if (offset > 0) rowButton(node, "较新的分析", "", () => feedbackDetail(id, Math.max(0, offset - 10)));
+    if (result.next_offset !== null) rowButton(node, "更早的分析", "", () => feedbackDetail(id, result.next_offset));
+    if (offset > 0) return;
+    const latest = result.attempts[0];
+    const active = latest && ["queued", "running"].includes(latest.status);
+    form.dataset.reanalyze = String(Boolean(latest || result.proposals.length));
+    form.hidden = Boolean(active);
+    setText("start-analysis", latest?.status === "failed" || latest?.status === "interrupted"
+      ? "重试分析" : form.dataset.reanalyze === "true" ? "重新分析" : "分析反馈");
+    if (active) {
+      status("analysis-status", analysisLabels[latest.status]);
+      state.poll = setTimeout(() => feedbackDetail(id), 1000);
+    } else {
+      status("analysis-status", "");
+    }
+  } catch (error) {
+    if (state.feedback === id) message(node, error.message, true);
+  }
+}
+function showProposal(id) {
+  navigate("evolution");
+  return loadProposal(id);
+}
+function prepareGovernance(target) {
+  byId("publication-form").reset();
+  byId("publication-form").hidden = true;
+  state.plan = null;
+  clear(byId("publication-result"));
+  status("governance-status", "");
+  clear(target);
+}
+async function loadProposal(id) {
+  state.proposal = id;
+  const view = byId("proposal-detail");
+  byId("preview").hidden = true;
+  byId("review-form").reset();
+  byId("review-form").hidden = true;
+  prepareGovernance(byId("proposal-diff"));
+  try {
+    const record = await api("/cognition/proposals/" + id);
+    if (state.proposal !== id) return;
+    clear(view);
+    meta(view, [["状态", labels[record.status] || record.status], ["当前生效", record.effective ? "是" : "否"],
+      ["基线提交", record.base_git_commit]]);
+    const fields = [["old_rule", "原规则"], ["proposed_rule", "建议内容"], ["rationale", "理由"],
+      ["conditions", "适用条件"], ["uncertainties", "不确定性"], ["confidence", "置信度"]];
+    for (const [key, name] of fields) {
+      if (record.candidate?.[key]) detail(view, name, [record.candidate[key]].flat().join("\n"));
+    }
+    for (const evidence of record.evidence_refs || []) {
+      detail(view, ["证据", evidence.evidence_id, evidence.source?.heading].filter(Boolean).join(" · "), evidence.text);
+    }
+    for (const audit of record.review_events || []) {
+      detail(view, [audit.action === "approve" ? "批准" : audit.action === "reject" ? "拒绝" : "基线失效",
+        audit.reviewer, time(audit.created_at)].join(" · "), audit.reason);
+    }
+    const form = byId("review-form");
+    if (record.status === "pending_review") {
+      const baseline = await api("/cognition/current");
+      if (state.proposal !== id) return;
+      if (baseline.git_commit === record.base_git_commit && baseline.content_sha256 === record.base_cognition_hash
+          && baseline.version_id) {
+        form.dataset.digest = record.proposal_digest;
+        form.dataset.baseline = baseline.version_id;
+        form.hidden = false;
+      } else {
+        status("governance-status", "认知基线已变化，请重新分析关联反馈。");
+      }
+    }
+    byId("preview").hidden = record.status !== "approved_pending_publication";
+  } catch (error) { if (state.proposal === id) message(view, error.message, true); }
+}
 async function proposals() {
-  const filter = byId("proposal-filter").value;
-  const target = byId("proposal-list");
+  const filter = byId("proposal-filter").value, target = byId("proposal-list");
   message(target, "正在读取候选规则…");
   try {
     const response = await api("/cognition/proposals" + (filter ? "?status=" + encodeURIComponent(filter) : ""));
     resultList(target, response.proposals, (parent, item) => rowButton(parent, labels[item.status] || item.status,
-      time(item.created_at) + " · " + short(item.proposal_id), async () => {
-        const view = byId("proposal-detail");
-        byId("preview").hidden = true;
-        clear(byId("proposal-diff"));
-        try {
-          const record = await api("/cognition/proposals/" + item.proposal_id);
-          clear(view);
-          meta(view, [["状态", labels[record.status] || record.status], ["当前生效", record.effective ? "是" : "否"],
-            ["候选 ID", record.proposal_id], ["基线提交", record.base_git_commit]]);
-          for (const [key, name] of [["old_rule", "原规则"], ["proposed_rule", "建议内容"],
-            ["rationale", "理由"], ["conditions", "适用条件"]]) {
-            if (record.candidate?.[key]) detail(view, name, [record.candidate[key]].flat().join("\n"));
-          }
-          for (const audit of record.review_events || []) detail(view, audit.action + " · " + time(audit.created_at), audit.reason);
-          state.proposal = item.proposal_id;
-          byId("preview").hidden = record.status !== "approved_pending_publication";
-        } catch (error) { message(view, error.message, true); }
-      }));
+      time(item.created_at), () => loadProposal(item.proposal_id)));
+  } catch (error) { message(target, error.message, true); }
+}
+function showConfirmation(action, id, digest, phrase) {
+  state.plan = {action, id, digest};
+  setText("confirmation-phrase", phrase);
+  setText("confirm-publication", action === "publish" ? "确认发布" : "确认恢复");
+  byId("publication-form").hidden = false;
+}
+async function openRecovery() {
+  state.proposal = null;
+  byId("review-form").reset();
+  byId("review-form").hidden = true;
+  byId("preview").hidden = true;
+  message(byId("proposal-detail"), "发布恢复");
+  const target = byId("proposal-diff");
+  prepareGovernance(target);
+  try {
+    const status = await api("/cognition/publications");
+    if (status.status !== "recovery_required") { message(target, "没有待恢复的发布操作。"); return; }
+    if (!status.operation_id) { message(target, "Git 和数据库需要核对，当前没有可执行的恢复计划。", true); return; }
+    const id = status.operation_id;
+    const plan = await api("/cognition/publications/" + id + "/recovery-plan");
+    const description = {cancel: "取消尚未更新 Git 的发布操作", finalize: "补齐已写入 Git 版本的数据库投影",
+      blocked: "当前状态无法安全恢复", closed: "此操作已经结束"};
+    meta(target, [["目标版本", plan.version_number], ["恢复动作", description[plan.recovery_action]],
+      ["当前 Git 提交", plan.head], ["预期前序", plan.expected_git_commit], ["准备提交", plan.new_git_commit]]);
+    if (["cancel", "finalize"].includes(plan.recovery_action)) {
+      showConfirmation("recover", id, plan.recovery_digest, plan.confirmation_text);
+    }
   } catch (error) { message(target, error.message, true); }
 }
 function reportMetrics(target, data) {
@@ -310,9 +449,9 @@ async function system() {
   clear(flags);
   meta(flags, Object.entries(data.capabilities).map(([key, value]) => [key, value ? "启用" : "关闭"]));
 }
-const loaders = {overview, history, cognition, evolution: proposals, evaluation: evaluations, system};
+const loaders = {overview, history, feedback: feedbackList, cognition, evolution: proposals, evaluation: evaluations, system};
 const errors = {overview: "overview-health", history: "history-list", cognition: "cognition-version",
-  evolution: "proposal-list", evaluation: "evaluation-list", system: "system-health"};
+  feedback: "feedback-list", evolution: "proposal-list", evaluation: "evaluation-list", system: "system-health"};
 function setMenu(open) {
   byId("navigation").classList.toggle("open", open);
   byId("nav-overlay").hidden = !open;
@@ -320,6 +459,7 @@ function setMenu(open) {
 }
 function navigate(name) {
   if (!byId("view-" + name)) return;
+  if (name !== "feedback") clearTimeout(state.poll);
   for (const node of document.querySelectorAll("[data-page]")) node.hidden = node.id !== "view-" + name;
   for (const button of document.querySelectorAll("nav [data-view]")) {
     if (button.dataset.view === name) button.setAttribute("aria-current", "page");
@@ -389,20 +529,102 @@ bindForm("feedback-form", async (form) => {
     confirmed: checked(form, "confirmed"), run_id: state.run};
   payload.request_id = revisionKey(form, payload);
   const result = await api("/feedback", payload);
-  status("feedback-status", "已进入待审核队列 · " + short(result.id), "success");
+  status("feedback-status", "已保存反馈。", "success");
+  const open = byId("open-feedback");
+  open.hidden = false;
+  open.onclick = () => showFeedback(result.id);
 }, (error) => status("feedback-status", error.message, "error"));
+
+bindForm("feedback-search", () => feedbackList(), (error) => message(byId("feedback-list"), error.message, true));
+function pageFeedback(offset) {
+  feedbackList(offset).catch((error) => message(byId("feedback-list"), error.message, true));
+}
+byId("feedback-prev").addEventListener("click", () => pageFeedback(Math.max(0, state.feedbackPage - 20)));
+byId("feedback-next").addEventListener("click", () => pageFeedback(state.feedbackNext));
+bindForm("analysis-form", async (form) => {
+  const key = state.feedback;
+  if (!key) return;
+  const payload = {authorize_model: checked(form, "authorize"), reanalyze: form.dataset.reanalyze === "true"};
+  payload.request_id = revisionKey(form, {...payload, feedback: key});
+  await api("/feedback/" + encodeURIComponent(key) + "/analyses", payload);
+  state.receipt.delete(form);
+  form.reset();
+  await feedbackDetail(key);
+}, (error) => status("analysis-status", error.message, "error"));
+
 byId("proposal-filter").addEventListener("change", proposals);
+bindForm("review-form", async (form) => {
+  const id = state.proposal;
+  if (!id) return;
+  const token = formValue(form, "credential");
+  form.elements.credential.value = "";
+  const payload = {decision: formValue(form, "decision"), reason: formValue(form, "reason"),
+    digest: form.dataset.digest, baseline_version_id: form.dataset.baseline};
+  payload.request_id = revisionKey(form, {...payload, proposal: id});
+  await api("/auth/governance/verify", {token, action: "review"});
+  await api("/cognition/proposals/" + id + "/review", payload);
+  await loadProposal(id);
+  await proposals();
+  status("governance-status", payload.decision === "approve" ? "批准成功，等待本人发布。" : "候选已拒绝。", "success");
+}, (error) => status("governance-status", error.message, "error"));
+
 byId("preview").addEventListener("click", async () => {
-  const target = byId("proposal-diff");
-  message(target, "正在读取发布差异…");
+  const target = byId("proposal-diff"), id = state.proposal;
+  if (!id) return;
+  prepareGovernance(target);
+  message(target, "正在读取完整发布差异…");
   try {
-    const diff = await api("/cognition/proposals/" + state.proposal + "/preview");
+    const path = "/cognition/proposals/" + id + "/publication-plan";
+    const plan = await api(path);
+    let diff = plan.diff, next = plan.next_offset;
+    while (next !== null) {
+      const page = await api(path + "?offset=" + next + "&digest=" + plan.plan_digest);
+      diff += page.diff; next = page.next_offset;
+    }
+    if (state.proposal !== id) return;
     clear(target);
-    meta(target, [["旧哈希", diff.previous_sha256], ["新哈希", diff.content_sha256], ["计划摘要", diff.plan_digest]]);
-    target.append(element("pre", diff.diff, "diff"));
-    if (diff.truncated) target.append(element("p", "差异已截断。使用本地 CLI 查看完整预览。"));
-  } catch (error) { message(target, error.message, true); }
+    meta(target, [["当前版本", "v" + plan.current_version_number], ["目标版本", "v" + plan.version_number],
+      ["旧哈希", plan.previous_sha256], ["新哈希", plan.content_sha256], ["计划摘要", plan.plan_digest]]);
+    target.append(element("pre", diff, "diff"));
+    showConfirmation("publish", id, plan.plan_digest, plan.confirmation_text);
+  } catch (error) { if (state.proposal === id) message(target, error.message, true); }
 });
+byId("recovery-open").addEventListener("click", openRecovery);
+bindForm("publication-form", async (form) => {
+  if (!state.plan) return;
+  const {action, id, digest} = state.plan, token = formValue(form, "credential");
+  form.elements.credential.value = "";
+  const payload = {digest, reason: formValue(form, "reason"), confirmation_text: formValue(form, "confirmation")};
+  payload.request_id = revisionKey(form, {...payload, action, id});
+  const confirmation = await api("/auth/governance/verify", {token, action, target: id, digest});
+  const path = action === "publish" ? "/cognition/proposals/" + id + "/publish" : "/cognition/publications/" + id + "/recover";
+  const receipt = await api(path, {...payload, confirmation_token: confirmation.confirmation_token});
+  if (["recovery_required", "prepared", "ref_updated"].includes(receipt.state)) {
+    form.hidden = true;
+    status("governance-status", "检测到部分提交，请打开发布恢复核对操作。", "error");
+    return;
+  }
+  if (receipt.state === "in_progress") {
+    status("governance-status", "此操作已提交，等待结果。请检查发布恢复或版本列表。");
+    return;
+  }
+  if (receipt.state === "failed") throw new Error("此操作未完成，请重新预览或检查发布恢复。");
+  form.hidden = true;
+  byId("preview").hidden = true;
+  state.plan = null;
+  form.reset();
+  status("governance-status", receipt.state === "cancelled" ? "未完成的发布已取消。" : "操作完成。", "success");
+  const output = byId("publication-result");
+  clear(output);
+  const version = receipt.result?.version;
+  if (version) {
+    meta(output, [["正式版本", "v" + version.version_number], ["Git 提交", version.git_commit],
+      ["版本 ID", version.version_id]]);
+    rowButton(output, "查看新版本", "v" + version.version_number, () => navigate("cognition"));
+  }
+  await proposals();
+}, (error) => status("governance-status", error.message, "error"));
+
 function searchResults(id, targetId, build, render, empty) {
   const target = byId(targetId);
   bindForm(id, async (form) => {

@@ -13,6 +13,8 @@ from app.evolution.store import _time
 from app.memory.service import Memory, serialize
 from app.web.security import WebError
 
+SCHEMA_REVISION = 2
+
 
 class WebBase(DeclarativeBase):
     pass
@@ -43,6 +45,9 @@ class WebOperation(WebBase):
 
 
 def migrate(engine) -> None:
+    from app.web.analysis import AnalysisAttempt, AnalysisCall
+    from app.web.governance import GovernanceOperation
+
     try:
         with PublicationStore(engine).lock(advisory_key=0x44434F53574542, file_suffix="web-migration") as connection:
             with (connection.begin() if connection is not None else engine.begin()) as transaction:
@@ -58,14 +63,17 @@ def migrate(engine) -> None:
                     raise WebError(503, "migration_required", "现有数据库版本不符合要求。")
                 if WebSchema.__tablename__ in tables:
                     revisions = set(bind.execute(select(WebSchema.__table__.c.revision)).scalars())
-                    if revisions not in (set(), {1}):
+                    if revisions not in (set(), {1}, {1, SCHEMA_REVISION}):
                         raise WebError(503, "schema_unavailable", "工作台数据库版本不受支持。")
                 else:
                     revisions = set()
-                WebBase.metadata.create_all(bind)
-                if not revisions:
+                WebBase.metadata.create_all(bind, tables=[
+                    WebSchema.__table__, WebOperation.__table__, AnalysisAttempt.__table__,
+                    AnalysisCall.__table__, GovernanceOperation.__table__,
+                ])
+                for revision in sorted({1, SCHEMA_REVISION} - revisions):
                     bind.execute(WebSchema.__table__.insert().values(
-                        revision=1, created_at=datetime.now(timezone.utc), actor="local_operator",
+                        revision=revision, created_at=datetime.now(timezone.utc), actor="local_operator",
                     ))
     except (SQLAlchemyError, PublicationError):
         raise WebError(503, "migration_failed", "无法完成工作台迁移，请检查数据库与迁移权限。") from None

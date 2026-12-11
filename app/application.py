@@ -131,13 +131,18 @@ class Services:
             "next_offset": offset + limit if len(rows) > limit and offset + limit <= 10000 else None,
         }
 
-    async def propose_cognition_update(self, feedback_id: str) -> dict:
+    async def propose_cognition_update(self, feedback_id: str, *, reanalyze=False, repair=False,
+                                       trace=None, save_candidate=None, model_wrapper=None) -> dict:
         require_evolution()
         try:
             model = self.model_factory()
         except ValueError:
             raise EvolutionError("Evolution model unavailable; check model configuration and authorization") from None
-        return await propose(feedback_id, self.evolution(), model, current_snapshot)
+        if model_wrapper is not None:
+            model = model_wrapper(model)
+        snapshot_loader = self.snapshot_loader if repair else current_snapshot
+        return await propose(feedback_id, self.evolution(), model, snapshot_loader, reanalyze=reanalyze,
+                             repair=repair, trace=trace, save_candidate=save_candidate)
 
     def list_cognition_proposals(self, status: ProposalStatus | None = None, limit: int = 10) -> dict:
         return {"proposals": self.evolution().list_proposals(status, limit)}
