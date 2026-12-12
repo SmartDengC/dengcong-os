@@ -434,3 +434,32 @@ def test_web_bad_evidence_and_interrupted_attempt_are_retained(tmp_path, monkeyp
         detail = client.get(f"/api/v1/feedback/{feedback}").json()
         assert [entry["status"] for entry in detail["attempts"]] == ["no_change", "interrupted", "failed"]
     engine.dispose()
+
+
+@pytest.mark.parametrize("failure", ["http_read", "task_deadline"])
+def test_metered_model_respects_configured_timeout(monkeypatch, failure):
+    from types import SimpleNamespace
+    from app.agent.service import ModelReadTimeout
+    from app.evolution.store import AnalysisFailure
+    from app.web import analysis
+
+    monkeypatch.setenv("DENGCONG_LLM_READ_TIMEOUT_SECONDS", "120")
+    calls, timeouts = [], []
+
+    async def generate(_system, _payload):
+        if failure == "http_read":
+            raise ModelReadTimeout("private response")
+        raise TimeoutError
+
+    async def wait_for(awaitable, timeout):
+        timeouts.append(timeout)
+        return await awaitable
+
+    monkeypatch.setattr(analysis, "asyncio", SimpleNamespace(to_thread=asyncio.to_thread, wait_for=wait_for))
+    model = analysis.MeteredModel(SimpleNamespace(generate=generate), lambda: calls.append("charged"))
+    with pytest.raises(AnalysisFailure) as error:
+        asyncio.run(model.generate("system", "payload"))
+
+    assert calls == ["charged"] and timeouts == [125]
+    assert error.value.code == "model_timeout"
+    assert "private response" not in str(error.value)

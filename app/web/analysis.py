@@ -7,6 +7,7 @@ from sqlalchemy import JSON, CheckConstraint, DateTime, String, UniqueConstraint
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
+from app.agent.service import ModelReadTimeout, model_read_timeout_seconds
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore, utc_now
@@ -224,12 +225,13 @@ class MeteredModel:
     def __init__(self, model, charge: Callable[[], None]):
         self.model = model
         self.charge = charge
+        self.timeout_seconds = model_read_timeout_seconds() + 5
 
     async def generate(self, system, payload):
         await asyncio.to_thread(self.charge)
         try:
-            return await asyncio.wait_for(self.model.generate(system, payload), 65)
-        except TimeoutError:
+            return await asyncio.wait_for(self.model.generate(system, payload), timeout=self.timeout_seconds)
+        except (TimeoutError, ModelReadTimeout):
             raise AnalysisFailure("model_timeout", PROBLEMS["model_timeout"]) from None
 
 
