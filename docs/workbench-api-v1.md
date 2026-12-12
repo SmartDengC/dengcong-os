@@ -18,7 +18,8 @@
 | GET | /health/live | 仅 status。无需会话。 |
 | GET | /health/ready | 已认证。就绪时 200，未就绪时 503，正文为健康状态。 |
 | GET | /api/v1/system/status | 时间、核心依赖、版本、开关及未完成操作计数。 |
-| POST | /api/v1/decisions | question、mode、keywords、include_knowledge、authorize_model、save_run、authorize_save、request_id。返回模式、结论、证据。保存时返回具有 run_id 的持久快照。 |
+| POST | /api/v1/decisions | question、mode、keywords、include_knowledge、authorize_model、save_run、authorize_save、request_id、prepare_save。保存时返回具有 run_id 的持久快照。未保存且 prepare_save=true 时返回当前会话可用的 draft_id。 |
+| POST | /api/v1/decisions/drafts/{id}/save | authorize_save=true。保存服务端保留的原始结果，返回具有 run_id 的快照。重复请求返回同一记录。草稿最多保留 15 分钟，最长到当前会话结束。 |
 | GET | /api/v1/decisions | limit 默认 20，上限 50，offset 默认 0。只返回摘要和 next_offset。 |
 | GET | /api/v1/decisions/{run_id} | 已保存的运行正文及证据快照。 |
 | POST | /api/v1/feedback | title、feedback、occurred_on、run_id、request_id、confirmed。返回待审核记录。 |

@@ -584,11 +584,46 @@ bindForm("login-form", async () => {
   const auth = await api("/auth/login", {token});
   state.csrf = auth.csrf_token; openWorkspace();
 }, (error) => { state.csrf = null; byId("token").value = ""; status("login-status", error.message, "error"); });
+function showDecisionResult(result) {
+  const target = byId("decision-result");
+  judgment(target, result);
+  if (!result.draft_id && !result.run_id) return;
+
+  const actions = element("div", null, "actions");
+  const button = element("button", result.run_id ? "提交反馈" : "保存本次结果", "subtle");
+  const notice = element("p", null, "status");
+  notice.setAttribute("role", "status");
+  button.type = "button";
+  actions.append(button, notice);
+  target.prepend(actions);
+  button.addEventListener("click", async () => {
+    if (result.run_id) {
+      navigate("history");
+      await loadHistoryDetail(result.run_id);
+      return;
+    }
+    button.disabled = true;
+    notice.textContent = "正在保存…";
+    try {
+      const saved = await api("/decisions/drafts/" + result.draft_id + "/save", {authorize_save: true});
+      if (actions.isConnected) {
+        showDecisionResult(saved);
+        status("decision-status", "结果已保存。可直接提交反馈。", "success");
+      }
+    } catch (error) {
+      notice.textContent = error.message;
+      notice.dataset.state = "error";
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 bindForm("decision-form", async (form) => {
   const save = checked(form, "save");
   const payload = {question: formValue(form, "question"), mode: formValue(form, "mode"),
     keywords: formValue(form, "keywords").split(/[,，]/u).map((item) => item.trim()).filter(Boolean),
-    include_knowledge: checked(form, "include_knowledge"), save_run: save,
+    include_knowledge: checked(form, "include_knowledge"), save_run: save, prepare_save: !save,
     authorize_save: save, authorize_model: checked(form, "consent")};
   if (save) payload.request_id = revisionKey(form, payload);
   state.abort = new AbortController();
@@ -596,7 +631,7 @@ bindForm("decision-form", async (form) => {
   status("decision-status", "正在运行决策…");
   try {
     const result = await api("/decisions", payload, state.abort.signal);
-    judgment(byId("decision-result"), result);
+    showDecisionResult(result);
     status("decision-status", result.run_id ? "结果已保存。可在决策历史中查看。" : "决策完成，未保存。", "success");
   } finally {
     state.abort = null; byId("cancel-decision").hidden = true;

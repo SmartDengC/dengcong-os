@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Literal
@@ -42,6 +43,16 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
 }
 MAX_RESPONSE = 1_048_576
+MAX_DECISION_DRAFTS = 32
+DECISION_DRAFT_SECONDS = 900
+
+
+@dataclass(frozen=True)
+class DecisionDraft:
+    owner: str
+    expires: float
+    request: DecisionRequest
+    result: dict
 
 
 class Body(BaseModel):
@@ -61,8 +72,13 @@ class Decide(Body):
     include_knowledge: bool = True
     authorize_model: bool = False
     save_run: bool = False
+    prepare_save: bool = False
     authorize_save: bool = False
     request_id: UUID | None = None
+
+
+class SaveDecisionDraft(Body):
+    authorize_save: bool = False
 
 
 class Feedback(Body):
@@ -201,7 +217,7 @@ async def until_disconnect(request, awaitable):
                 await task
 
 
-PUBLIC = {"/", "/static/workbench.css", "/static/workbench.js", "/health/live",
+PUBLIC = {"/", "/static/workbench.css", "/static/workbench.js", "/static/favicon.svg", "/health/live",
           "/api/v1/auth/challenge", "/api/v1/auth/login"}
 
 
@@ -249,6 +265,12 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
     config = config or WebConfig.from_env()
     security = Security(config, clock)
     paid = asyncio.Lock()
+    drafts: dict[str, DecisionDraft] = {}
+
+    def clear_drafts(owner):
+        for draft_id, draft in tuple(drafts.items()):
+            if draft.owner == owner:
+                drafts.pop(draft_id)
 
     async def shell(_request):
         return FileResponse(STATIC / "index.html", media_type="text/html")
@@ -258,6 +280,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def javascript(_request):
         return FileResponse(STATIC / "workbench.js", media_type="text/javascript")
+
+    async def favicon(_request):
+        return FileResponse(STATIC / "favicon.svg", media_type="image/svg+xml")
 
     async def live(_request):
         return output({"status": "ok"})
@@ -277,7 +302,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def login(request):
         value = await body(request, Login)
+        previous = request.cookies.get(SESSION)
         key, ticket = security.login(request, value.token, request.cookies.get(CHALLENGE))
+        clear_drafts(previous)
         response = output({"csrf_token": ticket.csrf})
         response.delete_cookie(CHALLENGE, path="/api/v1/auth", httponly=True, samesite="strict")
         response.set_cookie(SESSION, key, max_age=config.session_seconds, httponly=True, samesite="strict")
@@ -288,7 +315,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def logout(request):
         await body(request, Body)
-        security.logout(request.cookies.get(SESSION))
+        owner = request.cookies.get(SESSION)
+        security.logout(owner)
+        clear_drafts(owner)
         response = output({"signed_out": True})
         response.delete_cookie(SESSION, httponly=True, samesite="strict")
         return response
@@ -344,7 +373,35 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
             except EvolutionError:
                 await asyncio.to_thread(journal.reject, operation_id)
                 raise
+        elif data.prepare_save:
+            owner = request.cookies.get(SESSION)
+            ticket = security.get_session(owner)
+            if ticket is not None:
+                now = clock()
+                expires = min(now + DECISION_DRAFT_SECONDS, ticket.expires)
+                draft_id = str(uuid4())
+                response = output({**result, "draft_id": draft_id})
+                if len(drafts) >= MAX_DECISION_DRAFTS:
+                    drafts.pop(next(iter(drafts)))
+                drafts[draft_id] = DecisionDraft(owner, expires, normalized, result)
+                asyncio.get_running_loop().call_later(expires - now, drafts.pop, draft_id, None)
+                return response
         return output(result)
+
+    async def save_decision_draft(request):
+        data = await body(request, SaveDecisionDraft)
+        if not data.authorize_save:
+            raise forbidden()
+        require_evolution()
+        draft_id = identifier(request.path_params["id"])
+        draft = drafts.get(draft_id)
+        if draft is not None and draft.expires <= clock():
+            drafts.pop(draft_id)
+            draft = None
+        if draft is None or draft.owner != request.cookies.get(SESSION):
+            raise WebError(404, "decision_draft_unavailable", "本次未保存结果已不可用。")
+        journal = await asyncio.to_thread(Journal, services)
+        return output(await asyncio.to_thread(journal.save_draft, draft_id, draft.request, draft.result))
 
     async def feedback(request):
         data = await body(request, Feedback)
@@ -425,12 +482,14 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     routes = [Route(path, endpoint, methods=[method]) for method, path, endpoint in (
         ("GET", "/", shell), ("GET", "/static/workbench.css", css), ("GET", "/static/workbench.js", javascript),
+        ("GET", "/static/favicon.svg", favicon),
         ("GET", "/health/live", live), ("GET", "/health/ready", ready),
         ("GET", "/api/v1/auth/challenge", challenge), ("POST", "/api/v1/auth/login", login),
         ("GET", "/api/v1/auth/session", session), ("POST", "/api/v1/auth/logout", logout),
         ("GET", "/api/v1/system/status", system_status),
         ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
-        ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/feedback", feedback),
+        ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/decisions/drafts/{id}/save", save_decision_draft),
+        ("POST", "/api/v1/feedback", feedback),
         ("GET", "/api/v1/memory", memory), ("POST", "/api/v1/knowledge/search", knowledge),
         ("GET", "/api/v1/cognition/current", current), ("GET", "/api/v1/cognition/search", cognition),
         ("GET", "/api/v1/cognition/versions", versions), ("GET", "/api/v1/cognition/versions/{id}", version),

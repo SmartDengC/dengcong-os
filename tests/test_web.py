@@ -306,3 +306,38 @@ def test_governance_passphrase_configuration(monkeypatch, credential):
     monkeypatch.setenv("DENGCONG_WEB_GOVERNANCE_TOKEN", credential[:5])
     with pytest.raises(ValueError, match="governance passphrase"):
         WebConfig.from_env()
+
+
+def test_save_generated_decision_without_regenerating(web):
+    client, model, _, now, _, _ = web
+    headers = auth_headers(client)
+    generated = client.post("/api/v1/decisions", json=decision(question="原始自测问题", prepare_save=True),
+                            headers=headers)
+    assert generated.status_code == 200
+    draft = generated.json()["draft_id"]
+    assert client.get("/api/v1/decisions").json()["runs"] == []
+    path = f"/api/v1/decisions/drafts/{draft}/save"
+    assert client.post(path, json={"authorize_save": False}, headers=headers).status_code == 403
+    assert client.post(path, json={"authorize_save": True, "question": "被替换的问题"}, headers=headers).status_code == 400
+    original_cookie = client.cookies["dcos_session"]
+    client.cookies.clear()
+    another = auth_headers(client)
+    assert client.post(path, json={"authorize_save": True}, headers=another).status_code == 404
+    client.cookies.clear()
+    client.cookies.set("dcos_session", original_cookie)
+    saved = client.post(path, json={"authorize_save": True}, headers=headers)
+    assert saved.status_code == 200
+    record = saved.json()
+    assert record["inputs"]["question"] == "原始自测问题"
+    assert record["judgment"]["conclusion"] == generated.json()["judgment"]["conclusion"]
+    assert client.post(path, json={"authorize_save": True}, headers=headers).json() == record
+    assert model.calls == ["原始自测问题"]
+    assert len(client.get("/api/v1/decisions").json()["runs"]) == 1
+    feedback = client.post("/api/v1/feedback", json={
+        "title": "自测", "feedback": "已完成第一题", "occurred_on": "2026-12-12",
+        "confirmed": True, "run_id": record["run_id"], "request_id": str(uuid4()),
+    }, headers=headers)
+    assert feedback.status_code == 200
+    assert feedback.json()["details"]["run_id"] == record["run_id"]
+    now[0] = 31
+    assert client.post(path, json={"authorize_save": True}, headers=headers).status_code == 401

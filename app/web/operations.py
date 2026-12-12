@@ -146,6 +146,29 @@ class Journal:
             self._complete(entry, run_id)
         return self.services.get_run(run_id)
 
+    def save_draft(self, draft_id, request, result):
+        signature = digest(canonical({"draft_id": draft_id}))
+        with Session(self.engine) as session:
+            try:
+                with session.begin():
+                    if session.get(WebSchema, 1) is None:
+                        raise WebError(503, "migration_required", "请先执行工作台显式迁移。")
+                    entry = WebOperation(request_id=draft_id, kind="decision", signature=signature,
+                                         actor="local_web_session", state="pending",
+                                         created_at=datetime.now(timezone.utc))
+                    session.add(entry)
+                    session.flush()
+                    run_id = save_decision(self.services.evolution(), request, result, session=session)
+                    self._complete(entry, run_id)
+            except IntegrityError:
+                existing = session.get(WebOperation, draft_id)
+                if existing is None:
+                    raise
+                if existing.kind != "decision" or existing.signature != signature or existing.state != "completed":
+                    raise WebError(409, "idempotency_conflict", "该保存编号已用于其他请求。") from None
+                run_id = existing.object_id
+        return self.services.get_run(run_id)
+
     def feedback(self, request_id, payload):
         with Session(self.engine) as session, session.begin():
             entry = session.get(WebOperation, request_id, with_for_update=True)
