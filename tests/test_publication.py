@@ -566,3 +566,29 @@ def test_publication_requires_real_confirmation_on_cli(workspace, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: next(responses))
     assert cli.main(["publish", pid]) == 1
     assert service.current().commit == initial.commit
+
+
+def test_publish_added_rule_preserves_later_rule_references(workspace):
+    service, evolution, source = workspace
+    initial = bootstrap(service, source)
+    older_id = candidate(evolution, initial, data={
+        **CANDIDATE, "target_heading": "公开原则", "old_rule": "以清晰的步骤验证结论。",
+    })["proposal_id"]
+    service.execute(service.preview(older_id), REASON)
+    before = service.current()
+    [existing] = before.manifest.active_rule_refs
+    new_rule = "研究 RAG 时记录检索失败的样例。"
+    addition = {**CANDIDATE, "proposal_type": "add", "old_rule": None, "proposed_rule": new_rule}
+    added_id = candidate(evolution, before, data=addition)["proposal_id"]
+    plan = service.preview(added_id)
+    assert service.current().commit == before.commit
+    service.execute(plan, REASON)
+    after = service.current()
+    [added, shifted] = after.manifest.active_rule_refs
+    assert added.proposal_id == added_id
+    assert after.raw[added.start:added.end] == new_rule.encode()
+    assert shifted.start > existing.start and shifted.rule_id == existing.rule_id
+    assert after.raw[shifted.start:shifted.end] == before.raw[existing.start:existing.end]
+    assert after.raw.index(new_rule.encode()) < after.raw.index("## 公开原则".encode())
+    with pytest.raises(PublicationError, match="already exists"):
+        apply_rule(after, proposal_id=str(uuid4()), candidate=addition)
