@@ -273,3 +273,24 @@ def test_feedback_index_and_analysis_write_gate(web):
     assert client.post(f"/api/v1/feedback/{feedback['id']}/analyses", headers=headers, json={
         "request_id": str(uuid4()), "authorize_model": True,
     }).status_code == 403
+
+
+def test_decision_reports_model_read_timeout(web):
+    from app.agent.service import ChatModel
+
+    _, _, _, _, services, config = web
+
+    def slow(request):
+        raise httpx.ReadTimeout("private upstream response", request=request)
+
+    async def predict(request, model):
+        return await model.generate("system", "payload")
+
+    model = ChatModel("https://example.test/v1/chat/completions", "fake", "test",
+                      transport=httpx.MockTransport(slow))
+    services = replace(services, decider=predict, model_factory=lambda: model)
+    with TestClient(create_app(config, services=services), base_url=ORIGIN, client=("127.0.0.1", 5555)) as client:
+        response = client.post("/api/v1/decisions", headers=auth_headers(client), json=decision())
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_timeout"
+    assert "private upstream response" not in response.text

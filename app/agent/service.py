@@ -17,6 +17,7 @@ from app.knowledge.supermew import SuperMewProvider
 from app.memory.service import MemoryStore, configured_engine
 
 Mode = Literal['assistant', 'twin']
+DEFAULT_MODEL_READ_TIMEOUT_SECONDS = 60
 
 
 class Request(BaseModel):
@@ -63,6 +64,20 @@ class Model(Protocol):
 
 class InvalidModelAnswer(RuntimeError):
     """The decision answer failed schema or evidence validation."""
+
+
+class ModelReadTimeout(RuntimeError):
+    """The model exceeded its configured HTTP read timeout."""
+
+
+def model_read_timeout_seconds() -> int:
+    try:
+        seconds = int(os.getenv("DENGCONG_LLM_READ_TIMEOUT_SECONDS", str(DEFAULT_MODEL_READ_TIMEOUT_SECONDS)))
+        if 10 <= seconds <= 240:
+            return seconds
+    except ValueError:
+        pass
+    raise ValueError("Configure DENGCONG_LLM_READ_TIMEOUT_SECONDS as an integer from 10 to 240")
 
 
 def _item(id: str, kind: str, text: str, source: dict) -> Evidence:
@@ -113,7 +128,8 @@ async def knowledge(request: Request) -> SourceResult:
 
 class ChatModel:
     """Explicitly configured OpenAI-compatible chat completion endpoint."""
-    def __init__(self, endpoint: str, key: str, model: str, *, transport=None):
+    def __init__(self, endpoint: str, key: str, model: str, *, transport=None,
+                 read_timeout_seconds: int = DEFAULT_MODEL_READ_TIMEOUT_SECONDS):
         url = urlsplit(endpoint)
         if not url.hostname or url.username or url.password or url.query or url.fragment or not url.path.endswith('/chat/completions'):
             raise ValueError('Configure full DENGCONG_LLM_URL ending in /chat/completions')
@@ -128,22 +144,27 @@ class ChatModel:
         if not key.strip() or not model.strip():
             raise ValueError('Configure DENGCONG_LLM_API_KEY and DENGCONG_LLM_MODEL')
         self.endpoint, self.key, self.model, self.transport = endpoint, key, model, transport
+        self.read_timeout_seconds = read_timeout_seconds
 
     @classmethod
     def from_env(cls):
         if os.getenv('DENGCONG_ENABLE_MODEL_CONTEXT') != '1':
             raise ValueError('Model calls disabled: set DENGCONG_ENABLE_MODEL_CONTEXT=1 only for a trusted provider')
-        return cls(os.getenv('DENGCONG_LLM_URL',''), os.getenv('DENGCONG_LLM_API_KEY',''), os.getenv('DENGCONG_LLM_MODEL',''))
+        return cls(os.getenv('DENGCONG_LLM_URL',''), os.getenv('DENGCONG_LLM_API_KEY',''),
+                   os.getenv('DENGCONG_LLM_MODEL',''), read_timeout_seconds=model_read_timeout_seconds())
 
     async def generate(self, system: str, payload: str) -> str:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60,connect=5), follow_redirects=False, trust_env=False, transport=self.transport) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(self.read_timeout_seconds, connect=5),
+                                         follow_redirects=False, trust_env=False, transport=self.transport) as client:
                 res = await client.post(self.endpoint, headers={'Authorization': f'Bearer {self.key}'}, json={'model':self.model,'messages':[{'role':'system','content':system},{'role':'user','content':payload}], 'stream':False})
                 res.raise_for_status()
                 content = res.json()['choices'][0]['message']['content']
                 if not isinstance(content,str) or not content.strip() or len(content)>32000:
                     raise ValueError('invalid response')
                 return content
+        except httpx.ReadTimeout:
+            raise ModelReadTimeout(f"Decision model did not respond within {self.read_timeout_seconds} seconds") from None
         except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
             raise RuntimeError('Decision model unavailable or returned an invalid response') from None
 

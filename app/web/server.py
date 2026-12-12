@@ -18,7 +18,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
-from app.agent.service import InvalidModelAnswer, Request as DecisionRequest
+from app.agent.service import InvalidModelAnswer, ModelReadTimeout, Request as DecisionRequest, model_read_timeout_seconds
 from app.application import services as default_services
 from app.cognition.service import PublicationError
 from app.cognition.store import reviewed_data_digest
@@ -152,6 +152,8 @@ def domain_error(error):
         return WebError(503, "knowledge_unavailable", "SuperMew 当前不可用。", retryable=True)
     if isinstance(error, InvalidModelAnswer):
         return WebError(503, "model_invalid_output", "模型结果未通过格式或证据校验。")
+    if isinstance(error, ModelReadTimeout):
+        return WebError(503, "model_timeout", "模型响应超过读取时限。", retryable=True)
     if isinstance(error, ValidationError):
         return invalid()
     if isinstance(error, (PublicationError, EvaluationError, EvolutionError, ValueError)):
@@ -308,6 +310,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         normalized = DecisionRequest(question=data.question, keywords=data.keywords, mode=data.mode,
                                      include_knowledge=data.include_knowledge)
         normalized.terms()
+        # Evidence collection finishes before model synthesis starts.
+        evidence_allowance = 60 if normalized.include_knowledge else 10
+        request_timeout = max(80, model_read_timeout_seconds() + evidence_allowance)
         journal = None
         operation_id = str(data.request_id) if data.request_id else None
         if data.save_run:
@@ -324,7 +329,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
             async with paid:
                 security.model_call()
                 try:
-                    result = await until_disconnect(request, asyncio.wait_for(services.predict(normalized), timeout=80))
+                    result = await until_disconnect(
+                        request, asyncio.wait_for(services.predict(normalized), timeout=request_timeout),
+                    )
                 except TimeoutError:
                     raise WebError(503, "model_timeout", "模型调用超时，请先检查历史再发起新决策。") from None
         except Exception as error:

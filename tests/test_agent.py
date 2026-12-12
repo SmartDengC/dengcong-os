@@ -65,3 +65,24 @@ def test_graph_integration(mode):
     assert result['is_simulation']==(mode=='twin')
     assert result['judgment']['evidence_ids']==['M1']
     assert result['judgment']['confidence']=='medium'
+
+
+def test_model_read_timeout_uses_configured_budget(monkeypatch):
+    from app.agent.service import ModelReadTimeout
+
+    monkeypatch.setenv("DENGCONG_ENABLE_MODEL_CONTEXT", "1")
+    monkeypatch.setenv("DENGCONG_LLM_URL", "https://example.test/v1/chat/completions")
+    monkeypatch.setenv("DENGCONG_LLM_API_KEY", "fake")
+    monkeypatch.setenv("DENGCONG_LLM_MODEL", "test")
+    monkeypatch.setenv("DENGCONG_LLM_READ_TIMEOUT_SECONDS", "120")
+
+    def handler(request):
+        assert request.extensions["timeout"]["read"] == 120
+        assert request.extensions["timeout"]["connect"] == 5
+        raise httpx.ReadTimeout("private upstream response", request=request)
+
+    model = ChatModel.from_env()
+    model.transport = httpx.MockTransport(handler)
+    with pytest.raises(ModelReadTimeout, match="120 seconds") as failure:
+        asyncio.run(model.generate("system", "payload"))
+    assert "private upstream response" not in str(failure.value)
