@@ -55,8 +55,10 @@ class WebConfig:
         governance = None
         if os.getenv("DENGCONG_ENABLE_WEB_GOVERNANCE") == "1":
             credential = os.getenv("DENGCONG_WEB_GOVERNANCE_TOKEN", "")
-            if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", credential) or len(set(credential)) < 16:
-                raise ValueError("Configure an independent randomly generated Web governance token")
+            short_passphrase = 6 <= len(credential) <= 20 and credential.isprintable() and credential == credential.strip()
+            long_token = re.fullmatch(r"[A-Za-z0-9_-]{43,128}", credential) and len(set(credential)) >= 16
+            if not (short_passphrase or long_token):
+                raise ValueError("Configure an independent Web governance passphrase (6–20 characters) or long token")
             governance = hashlib.sha256(credential.encode()).digest()
         return cls(os.getenv("DENGCONG_WEB_HOST", "127.0.0.1"), port, hashlib.sha256(token.encode()).digest(),
                    governance_hash=governance, analysis_hourly_calls=calls)

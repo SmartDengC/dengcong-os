@@ -188,6 +188,86 @@ async function overview() {
     } catch (_) { setText("summary-evaluation", "不可用"); }
   }
 }
+function conclusion(value) {
+  const container = element("div", null, "conclusion");
+  const lines = value.split(/\r?\n/);
+  const heading = /^\s*(#{1,6})\s+(.+)$/;
+  const listItem = /^\s*([-+*]|\d+[.)])\s+(.+)$/;
+  const fence = /^\s*```/;
+  const cells = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/)
+    .map((cell) => cell.trim().replace(/\\\|/g, "|"));
+  function inline(tag, text) {
+    const node = element(tag);
+    text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).forEach((part, index) => {
+      if (index % 2 === 0) node.append(document.createTextNode(part));
+      else if (part.startsWith("`")) node.append(element("code", part.slice(1, -1)));
+      else node.append(element("strong", part.slice(2, -2)));
+    });
+    return node;
+  }
+  const tableStart = (i) => {
+    if (!lines[i]?.includes("|") || !lines[i + 1]?.includes("|")) return false;
+    const separators = cells(lines[i + 1]);
+    return separators.length === cells(lines[i]).length && separators.every((cell) => /^:?-{3,}:?$/.test(cell));
+  };
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    const title = heading.exec(line);
+    const item = listItem.exec(line);
+    if (fence.test(line)) {
+      const code = [];
+      for (i++; i < lines.length && !fence.test(lines[i]); i++) code.push(lines[i]);
+      if (i < lines.length) i++;
+      const block = element("pre");
+      block.append(element("code", code.join("\n")));
+      container.append(block);
+    } else if (title) {
+      container.append(inline("h" + Math.min(6, title[1].length + 3), title[2]));
+      i++;
+    } else if (tableStart(i)) {
+      const headings = cells(line);
+      const wrap = element("div", null, "conclusion-table");
+      wrap.tabIndex = 0;
+      wrap.setAttribute("role", "region");
+      wrap.setAttribute("aria-label", "结论表格");
+      const table = element("table");
+      const header = table.createTHead().insertRow();
+      for (const name of headings) {
+        const cell = inline("th", name);
+        cell.scope = "col";
+        header.append(cell);
+      }
+      const body = table.createTBody();
+      for (i += 2; i < lines.length && lines[i].includes("|") && !tableStart(i); i++) {
+        const row = cells(lines[i]);
+        if (row.length !== headings.length) break;
+        body.insertRow().append(...row.map((value) => inline("td", value)));
+      }
+      wrap.append(table);
+      container.append(wrap);
+    } else if (item) {
+      const ordered = /^\d/.test(item[1]);
+      const list = element(ordered ? "ol" : "ul");
+      if (ordered) list.start = parseInt(item[1], 10);
+      for (; i < lines.length; i++) {
+        const next = listItem.exec(lines[i]);
+        if (!next || /^\d/.test(next[1]) !== ordered) break;
+        list.append(inline("li", next[2]));
+      }
+      container.append(list);
+    } else {
+      const paragraph = [line];
+      for (i++; i < lines.length && lines[i].trim() && !heading.test(lines[i]) &&
+           !listItem.test(lines[i]) && !fence.test(lines[i]) && !tableStart(i); i++) {
+        paragraph.push(lines[i]);
+      }
+      container.append(inline("p", paragraph.join("\n")));
+    }
+  }
+  return container;
+}
+
 function judgment(target, data, saved = Boolean(data.run_id)) {
   clear(target);
   const analysis = data.judgment;
@@ -195,7 +275,7 @@ function judgment(target, data, saved = Boolean(data.run_id)) {
   if (data.inputs?.question) {
     target.append(element("h3", "原始问题"), element("p", data.inputs.question, "text-block"));
   }
-  target.append(element("h3", "结论"), element("p", analysis.conclusion, "text-block"));
+  target.append(element("h3", "结论"), conclusion(analysis.conclusion));
   meta(target, [["置信度", analysis.confidence], ["保存状态", saved ? "已保存" : "未保存"],
     ["运行 ID", data.run_id], ["使用版本", data.sources.cognition?.version?.version_id],
     ["认知哈希", data.sources.cognition?.version?.content_sha256 || data.cognition_hash]]);

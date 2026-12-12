@@ -294,3 +294,15 @@ def test_decision_reports_model_read_timeout(web):
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "model_timeout"
     assert "private upstream response" not in response.text
+
+
+@pytest.mark.parametrize("credential", ["Ab3k%z", "自定义治理口令", "Xy19-6Kf2!tV98Lb40@Z", TOKEN[::-1]])
+def test_governance_passphrase_configuration(monkeypatch, credential):
+    monkeypatch.setenv("DENGCONG_ENABLE_WEB", "1")
+    monkeypatch.setenv("DENGCONG_WEB_ACCESS_TOKEN", TOKEN)
+    monkeypatch.setenv("DENGCONG_ENABLE_WEB_GOVERNANCE", "1")
+    monkeypatch.setenv("DENGCONG_WEB_GOVERNANCE_TOKEN", credential)
+    assert WebConfig.from_env().governance_hash == hashlib.sha256(credential.encode()).digest()
+    monkeypatch.setenv("DENGCONG_WEB_GOVERNANCE_TOKEN", credential[:5])
+    with pytest.raises(ValueError, match="governance passphrase"):
+        WebConfig.from_env()

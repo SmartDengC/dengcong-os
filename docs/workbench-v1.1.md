@@ -41,7 +41,7 @@ uv sync --locked
 uv run --locked --env-file .env python -m app.web.cli init
 ```
 
-迁移时输入命令提示的 `init web-schema-2`。在部署端使用密码管理器生成并保存独立的 URL 安全随机凭证，长度至少 43 字符，将以下字段加入已有的私有 `.env`，保持文件权限 0600。使用已有的受管认知与模型配置。
+迁移时输入命令提示的 `init web-schema-2`。在部署端设置独立的 6–20 字符可打印口令，或使用 43–128 字符的 URL 安全随机令牌，将以下字段加入已有的私有 `.env`，保持文件权限 0600。使用已有的受管认知与模型配置。
 
 ```dotenv
 DENGCONG_ENABLE_WEB_GOVERNANCE=1
