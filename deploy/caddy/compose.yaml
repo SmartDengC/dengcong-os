@@ -1,4 +1,4 @@
-name: dengcong-caddy
+name: shared
 
 services:
   caddy:
