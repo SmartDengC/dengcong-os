@@ -1,0 +1,17 @@
+name: dengcong-caddy
+
+services:
+  caddy:
+    build: .
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      COGNITION_GATEWAY_HOST: ${COGNITION_GATEWAY_HOST:?Set the Gateway public hostname}
+    volumes:
+      - ./config:/etc/caddy:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
