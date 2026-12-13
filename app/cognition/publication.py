@@ -13,7 +13,7 @@ from app.cognition.patch import apply_rule, diff_text, terminal_text
 from app.cognition.repository import (
     MAX_SKILL_BYTES, GitRepository, Manifest, RuleRef, Version, canonical, digest, safe_absolute,
 )
-from app.cognition.service import PublicationError, load_skill, parse_skill_bytes
+from app.cognition.service import PublicationError, RecoveryRequired, SnapshotChanged, load_skill, parse_skill_bytes
 from app.cognition.store import (
     CognitionVersion, PublicationEvent, PublicationOperation, PublicationStore, as_id, manifest_for,
     publication_approval, utc_now,
@@ -136,16 +136,16 @@ class PublicationService:
         self.store.ensure_ready(session)
         head = self.repo.head(permit_missing=allow_empty)
         if self.store.active(session) is not None:
-            raise PublicationError("recovery_required: a publication operation is incomplete; run doctor")
+            raise RecoveryRequired("recovery_required: a publication operation is incomplete; run doctor")
         row = self.store.latest(session)
         if allow_empty and row is None and head is None:
             return None
         if head is None or row is None or row.git_commit != head:
-            raise PublicationError("recovery_required: managed Git ref and database do not agree")
+            raise RecoveryRequired("recovery_required: managed Git ref and database do not agree")
         version = self.repo.read(head)
         self.store.check_projection(session, version, row)
         if self.repo.head() != head:
-            raise PublicationError("Managed version changed during the read; retry")
+            raise SnapshotChanged("Managed version changed during the read; retry")
         return version
 
     def _ancestor(self, version_id: str, current: Version, session) -> Version:

@@ -8,11 +8,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from app.application import services
 from app.cognition.service import PublicationError
+from app.context.policy import TRUSTED_STDIO
+from app.context_mcp_server import register_context_tools
 from app.evaluation.models import EvaluationError
 from app.evolution.models import ProposalStatus
 from app.evolution.store import EvolutionError
 
 mcp = MCPServer("DengCong OS")
+register_context_tools(mcp, services, lambda: TRUSTED_STDIO, include_version=False)
 
 
 @contextmanager

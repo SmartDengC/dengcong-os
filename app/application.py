@@ -8,8 +8,11 @@ from sqlalchemy import select
 
 from app.agent import graph as agent_graph
 from app.agent.service import ChatModel, Mode, Request
-from app.cognition.publication import configured_service, get_active_snapshot
+from app.cognition.publication import cognition_mode, configured_service, get_active_snapshot
 from app.cognition.service import PublicationError, search_sections
+from app.context.models import ContextRequest
+from app.context.policy import ClientPolicy
+from app.context.service import ContextService
 from app.evaluation.runner import list_runs
 from app.evaluation.scoring import compare, report
 from app.evolution.graph import propose
@@ -64,6 +67,20 @@ class Services:
 
     def get_cognition_version(self) -> dict:
         return self.snapshot_loader().version_metadata()
+
+    def _managed_context_snapshot(self):
+        if cognition_mode() != "managed":
+            raise PublicationError("Personal context requires managed cognition")
+        return self.publication_factory().current().snapshot()
+
+    def _context(self) -> ContextService:
+        return ContextService(self._managed_context_snapshot, self.engine_factory, self.knowledge_factory)
+
+    async def get_personal_context(self, request: ContextRequest, client: ClientPolicy) -> dict:
+        return (await self._context().query(request, client)).model_dump(mode="json")
+
+    async def get_managed_cognition_version(self, client: ClientPolicy) -> dict:
+        return (await self._context().version(client)).model_dump(mode="json")
 
     def search_memory(self, query: str, limit: int = 5, *, kind: str | None = None) -> dict:
         return {"matches": MemoryStore(self.engine_factory()).search(query, limit, kind=kind)}

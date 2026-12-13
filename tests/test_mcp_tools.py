@@ -22,6 +22,7 @@ EXPECTED_TOOLS = [
     "get_cognition_version",
     "get_cognition_version_detail",
     "get_cognition_proposal",
+    "get_personal_context",
     "get_profile",
     "list_cognition_proposals",
     "list_cognition_versions",
@@ -72,7 +73,7 @@ async def _session(args, env=None):
             yield session
 
 
-def test_stdio_registers_all_eighteen_mcp_tools():
+def test_stdio_preserves_existing_tools_and_adds_personal_context():
     async def check():
         async with _session(["-m", "app.mcp_server"]) as session:
             result = await session.list_tools()
@@ -83,6 +84,20 @@ def test_stdio_registers_all_eighteen_mcp_tools():
                     assert set(tool.input_schema["properties"]) == {
                         "question", "keywords", "include_knowledge", "save_run",
                     }
+
+    asyncio.run(check())
+
+
+def test_readonly_stdio_only_exposes_context_and_version():
+    async def check():
+        async with _session(["-m", "app.context_mcp_server"], {"DENGCONG_COGNITION_MODE": "legacy"}) as session:
+            assert {tool.name for tool in (await session.list_tools()).tools} == {
+                "get_personal_context", "get_cognition_version",
+            }
+            result = await session.call_tool("get_personal_context", {"task": "Find a rule", "include_memory": True})
+            assert not result.is_error
+            assert result.structured_content["version"] is None
+            assert result.structured_content["sources"]["memory"]["status"] == "unauthorized"
 
     asyncio.run(check())
 

@@ -72,6 +72,8 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 
 修改配置后重启客户端，可先调用 `get_cognition_version` 检查 Skill 是否可读。若需在终端手动启动，可执行 `uv run --locked --env-file .env dengcong-mcp`，进程会等待客户端通过标准输入发送 MCP 消息。
 
+外部 Agent 可通过独立只读服务按任务读取已验证的 managed 认知和获授权的上下文。工具契约、远程认证、部署和客户端配置见 [Cognition Gateway](docs/cognition-gateway.md)。
+
 ## MCP 工具
 
 以下 18 个工具由本仓库的 [MCP 服务](app/mcp_server.py) 注册。
