@@ -65,6 +65,8 @@ python3 -c 'import secrets, hashlib; token = secrets.token_urlsafe(32); print(to
 
 ## Systemd 与 Caddy
 
+实际部署步骤、`context.env` 和 `clients.json` 的准备及令牌轮换见 [Cognition Gateway 部署手册](cognition-gateway-deployment.md)。
+
 1. 在 `/srv/dengcong-os` 使用 `uv sync --locked` 准备 `.venv`。使用已有 managed 认知 Git 路径和 PostgreSQL 数据库。发布、迁移与恢复仍通过现有工作台或认知 CLI 执行。
 2. 为远程服务建立 PostgreSQL 专用登录角色。只授予数据库连接、对应 schema 的 `USAGE`，以及 `cognition_schema_revision`、`cognition_versions`、`cognition_publication_operations`、`cognition_publication_events` 的 `SELECT`。有记忆客户端时再授予 `personal_memory` 的 `SELECT`。为角色设置 `default_transaction_read_only=on`、`statement_timeout=4000`、`lock_timeout=2000`。通过安全方式设置数据库密码。[PostgreSQL 客户端连接默认值](https://www.postgresql.org/docs/current/runtime-config-client.html)
 3. 使用 [环境模板](../deploy/context-mcp/context.env.example) 和 [凭据模板](../deploy/context-mcp/clients.json.example) 准备 `/etc/dengcong-context`。目录和凭据文件由 root 管理并授予服务组读取权限，例如 `0750` 和 `0640`。单元使用 managed Git 仓库的现有所有者读取仓库，并在服务进程内将工作区和 Git 路径挂载为只读。将 [Systemd 模板](../deploy/context-mcp/dengcong-context.service) 中的用户、组和路径改成实际部署值，再执行 `systemctl daemon-reload` 和 `systemctl enable --now dengcong-context.service`。

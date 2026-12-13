@@ -1,0 +1,5 @@
+[Service]
+LoadCredential=gateway.env:/etc/dengcong-context/context.env
+ExecStart=
+ExecStart=/home/ubuntu/github/dengcong-os/.venv/bin/python /home/ubuntu/github/dengcong-os/deploy/context-mcp/serve-combined.py /home/ubuntu/.local/bin/uv /home/ubuntu/github/dengcong-os/.env
+KillMode=control-group
