@@ -269,7 +269,16 @@ class Security:
         if self.config.reverse_proxy and request.headers.getlist("x-forwarded-proto") != ["https"]:
             raise forbidden()
         site = request.headers.getlist("sec-fetch-site")
-        if len(site) > 1 or site and ("cross-site" in site or "," in site[0]):
+        if len(site) > 1 or (site and "," in site[0]):
+            raise forbidden()
+        # External links may open only the public, static workbench shell.
+        if site == ["cross-site"] and not (
+            self.config.reverse_proxy
+            and request.method == "GET"
+            and request.url.path == "/"
+            and request.headers.getlist("sec-fetch-mode") == ["navigate"]
+            and request.headers.getlist("sec-fetch-dest") == ["document"]
+        ):
             raise forbidden()
         origins = request.headers.getlist("origin")
         if origins and origins != [self.config.origin]:

@@ -29,6 +29,11 @@ TOKEN = "4ZgbxQY5xKMBRJWvnNTZWeTo8N8efqqPYZT7XyQR2WI"
 ORIGIN = "http://127.0.0.1:8765"
 PUBLIC_ORIGIN = "https://ai.vdcc.cn:8443"
 PROXY_HEADERS = {"X-Forwarded-Proto": "https"}
+CROSS_SITE_NAVIGATION = {
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document",
+}
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
     "cognition": {"status": "empty", "items": [], "version": {
@@ -367,6 +372,56 @@ def test_proxy_transport_rejects_wrong_headers(proxy_web):
     assert model.calls == []
 
 
+def test_proxy_cross_site_navigation_serves_public_shell(proxy_web):
+    client, _, _, _ = proxy_web
+    response = client.get("/", headers=CROSS_SITE_NAVIGATION)
+    assert response.status_code == 200
+    assert response.content == (ROOT / "app/web/static/index.html").read_bytes()
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "set-cookie" not in response.headers
+
+
+def test_proxy_cross_site_navigation_rejects_other_methods_and_paths(proxy_web):
+    client, _, model, _ = proxy_web
+    for method, path in (
+        ("HEAD", "/"), ("POST", "/"), ("GET", f"{PUBLIC_ORIGIN}//"),
+        ("GET", "/static/workbench.js"), ("GET", "/api/v1/auth/challenge"),
+        ("GET", "/mcp"),
+    ):
+        assert client.request(method, path, headers=CROSS_SITE_NAVIGATION).status_code == 403
+    authenticated = {**auth_headers(client), **CROSS_SITE_NAVIGATION}
+    assert client.get("/api/v1/decisions", headers=authenticated).status_code == 403
+    assert client.post("/api/v1/decisions", headers=authenticated, json=decision()).status_code == 403
+    assert model.calls == []
+
+
+def test_proxy_cross_site_navigation_requires_unambiguous_headers(proxy_web):
+    client, _, _, _ = proxy_web
+    for header, value in (
+        ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "iframe"),
+        ("Sec-Fetch-Mode", "navigate, navigate"), ("Sec-Fetch-Dest", "document, document"),
+        ("Sec-Fetch-Site", "cross-site, cross-site"),
+        ("Origin", "https://external.example"), ("X-Forwarded-Proto", "http"),
+    ):
+        assert client.get("/", headers={**CROSS_SITE_NAVIGATION, header: value}).status_code == 403
+    for header in ("Sec-Fetch-Mode", "Sec-Fetch-Dest"):
+        incomplete = {key: value for key, value in CROSS_SITE_NAVIGATION.items() if key != header}
+        assert client.get("/", headers=incomplete).status_code == 403
+    for header in [
+        *CROSS_SITE_NAVIGATION.items(), ("X-Forwarded-Proto", "https"),
+        ("Origin", PUBLIC_ORIGIN), ("Host", "ai.vdcc.cn:8443"),
+    ]:
+        status = 400 if header[0] == "Host" else 403
+        assert client.get("/", headers=[*CROSS_SITE_NAVIGATION.items(), header, header]).status_code == status
+    assert client.get("/", headers={**CROSS_SITE_NAVIGATION, "Host": "external.example:8443"}).status_code == 400
+
+
+def test_local_cross_site_navigation_remains_forbidden(web):
+    client, *_ = web
+    assert client.get("/", headers=CROSS_SITE_NAVIGATION).status_code == 403
+
+
 @pytest.mark.parametrize(("peer", "protocol", "expected"), [
     (None, "https", 403), (("192.0.2.1", 5555), "https", 403),
     (("127.0.0.1", 5555), None, 403), (("::1", 5555), "https", 200),
@@ -385,6 +440,7 @@ def test_proxy_requires_immediate_loopback_and_https(proxy_web, peer, protocol, 
             if protocol:
                 headers["X-Forwarded-Proto"] = protocol
             assert (await client.get("/", headers=headers)).status_code == expected
+            assert (await client.get("/", headers={**headers, **CROSS_SITE_NAVIGATION})).status_code == expected
 
     asyncio.run(check())
 
