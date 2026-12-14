@@ -1,5 +1,4 @@
 from datetime import date
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
@@ -16,10 +15,9 @@ def store(tmp_path):
     engine.dispose()
 
 
-def test_import_idempotent(store):
-    path = Path(__file__).resolve().parents[1] / 'docs/decision-0001.yaml'
-    first = import_decision(store, path)
-    second = import_decision(store, path)
+def test_import_idempotent(store, confirmed_decision_file):
+    first = import_decision(store, confirmed_decision_file)
+    second = import_decision(store, confirmed_decision_file)
     assert first['id'] == second['id'] == 'DEC-0001'
     assert first['details']['selected'] == 'Python'
     assert 'candidate_rule' not in first['details']

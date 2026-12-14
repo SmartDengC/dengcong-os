@@ -2,7 +2,6 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
-from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -80,14 +79,14 @@ def _run(store, skill, feedback_id, model):
     return asyncio.run(propose(feedback_id, store, model, lambda: load_skill(skill)))
 
 
-def test_init_preserves_existing_memory_and_can_be_repeated(tmp_path, monkeypatch):
+def test_init_preserves_existing_memory_and_can_be_repeated(tmp_path, monkeypatch, confirmed_decision_file):
     engine = create_engine(f"sqlite:///{tmp_path / 'legacy.sqlite'}")
     store = EvolutionStore(engine)
     with pytest.raises(EvolutionError, match="memory tables"):
         store.initialize()
     memory = MemoryStore(engine)
     memory.initialize()
-    import_decision(memory, Path("docs/decision-0001.yaml"))
+    import_decision(memory, confirmed_decision_file)
     old = _feedback(store)
     feedback_before = store.get_feedback(old["id"])
     decisions_before = memory.search("Python", kind="decision")
@@ -310,9 +309,9 @@ def test_missing_skill_returns_insufficient_without_model_call(workspace, monkey
     assert model.payloads == [] and store.list_proposals(None, 10) == []
 
 
-def test_one_recorded_choice_cannot_be_promoted_to_permanent_rule(workspace):
+def test_one_recorded_choice_cannot_be_promoted_to_permanent_rule(workspace, confirmed_decision_file):
     store, skill = workspace
-    import_decision(MemoryStore(store.engine), Path("docs/decision-0001.yaml"))
+    import_decision(MemoryStore(store.engine), confirmed_decision_file)
     feedback_id = _feedback(store, "我这次使用了 Python。")["id"]
     candidate = {
         **PROPOSAL, "proposed_rule": "永远选择 Python。", "evidence_ids": ["F1", "C1", "H1"],
@@ -324,9 +323,9 @@ def test_one_recorded_choice_cannot_be_promoted_to_permanent_rule(workspace):
     assert store.list_proposals(None, 10) == []
 
 
-def test_scoped_candidate_dedup_stale_and_local_review(workspace, monkeypatch, capsys):
+def test_scoped_candidate_dedup_stale_and_local_review(workspace, monkeypatch, capsys, confirmed_decision_file):
     store, skill = workspace
-    import_decision(MemoryStore(store.engine), Path("docs/decision-0001.yaml"))
+    import_decision(MemoryStore(store.engine), confirmed_decision_file)
     feedback_id = _feedback(store)["id"]
     model = Model()
     created = _run(store, skill, feedback_id, model)

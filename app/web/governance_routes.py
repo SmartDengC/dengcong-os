@@ -16,7 +16,7 @@ from app.evolution.service import checked_id, require_evolution
 from app.evolution.store import EvolutionError
 from app.web.analysis import STATUSES, WORKER_LOCK, AnalysisStore, run_analysis
 from app.web.governance import GovernanceJournal, publication_plan, recovery_plan
-from app.web.security import SESSION, WebError, forbidden
+from app.web.security import WebError, forbidden
 from app.web.server import Body, body, domain_error, identifier, invalid, number, output, parameter
 
 Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
@@ -139,7 +139,7 @@ def governance_routes(services, security):
         if value.action != "review" and (value.target is None or value.digest is None):
             raise invalid()
         return output(security.verify_governance(
-            request.cookies.get(SESSION), value.token, value.action,
+            request.state.session_key, value.token, value.action,
             str(value.target) if value.target else "", value.digest or "",
         ))
 
@@ -156,7 +156,7 @@ def governance_routes(services, security):
         previous = await asyncio.to_thread(journal.existing, request_id, "review", key, payload)
         if previous is not None:
             return output(previous)
-        age = security.require_review(request.cookies.get(SESSION))
+        age = security.require_review(request.state.session_key)
         return output(await asyncio.to_thread(journal.review, request_id, key, payload, age))
 
     async def publication_preview(request):
@@ -209,7 +209,7 @@ def governance_routes(services, security):
             raise WebError(409, "stale_plan", "操作计划已变化，请重新预览。")
         if data.confirmation_text != text:
             raise WebError(400, "invalid_confirmation", "请完整输入预览中的确认文本。")
-        age = security.consume_confirmation(request.cookies.get(SESSION), data.confirmation_token, action, key, fingerprint)
+        age = security.consume_confirmation(request.state.session_key, data.confirmation_token, action, key, fingerprint)
 
         def execute():
             if not journal.reserve(request_id, action, key, payload, age):

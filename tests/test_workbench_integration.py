@@ -31,7 +31,9 @@ from app.web.security import WebConfig
 from app.web.server import create_app
 from test_evaluation import MockModel, execute, freeze, make_case
 from test_publication import bootstrap, candidate, local_postgres, source_skill
-from test_web import ORIGIN, TOKEN, MockDecider, MockKnowledge, auth_headers, decision, save_request
+from test_web import (
+    ORIGIN, PROXY_HEADERS, PUBLIC_ORIGIN, TOKEN, MockDecider, MockKnowledge, auth_headers, decision, save_request,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -255,7 +257,8 @@ def setup_v11(engine, root, monkeypatch, model):
 
 def v11_client(config, services, *, clock=None):
     options = {"clock": clock} if clock else {}
-    return TestClient(create_app(config, services=services, **options), base_url=ORIGIN, client=("127.0.0.1", 2222))
+    return TestClient(create_app(config, services=services, **options), base_url=config.origin,
+                      client=("127.0.0.1", 2222), headers=PROXY_HEADERS if config.reverse_proxy else None)
 
 
 def feedback_via_web(client, headers):
@@ -305,10 +308,11 @@ def confirm_payload(client, headers, action, key, plan):
     }
 
 
-@pytest.mark.parametrize(("backend", "fault"), [
-    ("sqlite", None), ("sqlite", "before_git"), ("sqlite", "after_git"), ("postgresql", "after_git"),
+@pytest.mark.parametrize(("backend", "fault", "access_mode"), [
+    ("sqlite", None, "local"), ("sqlite", "before_git", "local"), ("sqlite", "after_git", "local"),
+    ("postgresql", "after_git", "local"), ("sqlite", None, "reverse_proxy"),
 ])
-def test_web_governance_closed_loop(tmp_path, monkeypatch, request, backend, fault):
+def test_web_governance_closed_loop(tmp_path, monkeypatch, request, backend, fault, access_mode):
     from app.cognition.service import PublicationError
     from test_publication import CANDIDATE
 
@@ -325,6 +329,7 @@ def test_web_governance_closed_loop(tmp_path, monkeypatch, request, backend, fau
         database = postgres.set(database=name)
     engine = create_engine(database)
     publication, initial, _, services, config = setup_v11(engine, tmp_path.resolve(), monkeypatch, model)
+    config = replace(config, access_mode=access_mode, public_origin=PUBLIC_ORIGIN)
     current_clock = [0.]
     with v11_client(config, services, clock=lambda: current_clock[0]) as client:
         headers = auth_headers(client)

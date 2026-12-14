@@ -36,6 +36,8 @@ def test_remote_auth_scope_rate_limit_and_independent_revocation(tmp_path, caplo
     caplog.set_level("INFO", logger="dengcong.context.audit")
     with TestClient(app, base_url="https://context.example.com") as client:
         assert call(client, None, "tools/list").status_code == 401
+        assert client.post("/mcp", headers={**HEADERS, "Cookie": "__Secure-dcos_session=synthetic-session"},
+                           json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
         assert call(client, "wrong", "tools/list").status_code == 401
         assert call(client, TOKEN_NO_SCOPE, "tools/list").status_code == 403
         listed = call(client, TOKEN_A, "tools/list")

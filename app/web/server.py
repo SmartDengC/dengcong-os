@@ -1,4 +1,4 @@
-"""Authenticated local API and static private workbench shell."""
+"""Authenticated workbench API and static shell."""
 import asyncio
 import json
 import logging
@@ -30,7 +30,7 @@ from app.evolution.store import EvolutionError
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.ops.health import status
 from app.web.operations import Journal
-from app.web.security import CHALLENGE, SESSION, Security, WebConfig, WebError, forbidden
+from app.web.security import Security, WebConfig, WebError, forbidden
 
 SC = StringConstraints
 Text = Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=2000)]
@@ -230,11 +230,13 @@ class Boundary(BaseHTTPMiddleware):
             security = request.app.state.security
             security.validate_transport(request)
             if request.url.path not in PUBLIC:
-                ticket = security.get_session(request.cookies.get(SESSION))
+                session_key = request.cookies.get(security.config.session_cookie)
+                ticket = security.get_session(session_key)
                 if ticket is None:
-                    raise WebError(401, "authentication_required", "请先登录本地工作台。")
+                    raise WebError(401, "authentication_required", "请先登录工作台。")
                 if request.method == "POST" and not security.csrf(request, ticket):
                     raise forbidden()
+                request.state.session_key = session_key
                 request.state.ticket = ticket
             response = await call_next(request)
         except Exception as error:
@@ -264,6 +266,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     config = config or WebConfig.from_env()
     security = Security(config, clock)
+    cookie_flags = {"secure": config.reverse_proxy, "httponly": True, "samesite": "strict"}
+    session_cookie = {"key": config.session_cookie, "path": "/api/v1" if config.reverse_proxy else "/", **cookie_flags}
+    challenge_cookie = {"key": config.challenge_cookie, "path": "/api/v1/auth", **cookie_flags}
     paid = asyncio.Lock()
     drafts: dict[str, DecisionDraft] = {}
 
@@ -297,17 +302,17 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
     async def challenge(_request):
         key, ticket = security.challenge()
         response = output({"csrf_token": ticket.csrf})
-        response.set_cookie(CHALLENGE, key, max_age=90, path="/api/v1/auth", httponly=True, samesite="strict")
+        response.set_cookie(value=key, max_age=90, **challenge_cookie)
         return response
 
     async def login(request):
         value = await body(request, Login)
-        previous = request.cookies.get(SESSION)
-        key, ticket = security.login(request, value.token, request.cookies.get(CHALLENGE))
+        previous = request.cookies.get(config.session_cookie)
+        key, ticket = security.login(request, value.token, request.cookies.get(config.challenge_cookie))
         clear_drafts(previous)
         response = output({"csrf_token": ticket.csrf})
-        response.delete_cookie(CHALLENGE, path="/api/v1/auth", httponly=True, samesite="strict")
-        response.set_cookie(SESSION, key, max_age=config.session_seconds, httponly=True, samesite="strict")
+        response.delete_cookie(**challenge_cookie)
+        response.set_cookie(value=key, max_age=config.session_seconds, **session_cookie)
         return response
 
     async def session(request):
@@ -315,11 +320,11 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def logout(request):
         await body(request, Body)
-        owner = request.cookies.get(SESSION)
+        owner = request.state.session_key
         security.logout(owner)
         clear_drafts(owner)
         response = output({"signed_out": True})
-        response.delete_cookie(SESSION, httponly=True, samesite="strict")
+        response.delete_cookie(**session_cookie)
         return response
 
     async def decisions(request):
@@ -374,7 +379,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
                 await asyncio.to_thread(journal.reject, operation_id)
                 raise
         elif data.prepare_save:
-            owner = request.cookies.get(SESSION)
+            owner = request.state.session_key
             ticket = security.get_session(owner)
             if ticket is not None:
                 now = clock()
@@ -398,7 +403,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         if draft is not None and draft.expires <= clock():
             drafts.pop(draft_id)
             draft = None
-        if draft is None or draft.owner != request.cookies.get(SESSION):
+        if draft is None or draft.owner != request.state.session_key:
             raise WebError(404, "decision_draft_unavailable", "本次未保存结果已不可用。")
         journal = await asyncio.to_thread(Journal, services)
         return output(await asyncio.to_thread(journal.save_draft, draft_id, draft.request, draft.result))

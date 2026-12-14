@@ -188,14 +188,14 @@ class DecisionModel:
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgresql"], indirect=True)
-def test_migration_publish_rollback_history_and_decision_version(backend, tmp_path, monkeypatch):
+def test_migration_publish_rollback_history_and_decision_version(backend, tmp_path, monkeypatch, confirmed_decision_file):
     url = backend if backend is not None else f"sqlite:///{tmp_path / 'legacy.sqlite'}"
     service, evolution = initialize(url, tmp_path, monkeypatch)
     old_feedback = feedback(evolution)
     source = source_skill(tmp_path.resolve(), windows=True)
     # Records from the old application remain byte-for-byte identical across migration.
     before = evolution.get_feedback(old_feedback["id"])
-    decision = import_decision(MemoryStore(evolution.engine), Path("docs/decision-0001.yaml"))
+    decision = import_decision(MemoryStore(evolution.engine), confirmed_decision_file)
     legacy = load_skill(source)
     run_id_before = evolution.save_run(mode="twin", inputs={}, judgment={}, sources={},
                                        cognition_hash=legacy.content_sha256, cognition_git_commit=legacy.git_commit)

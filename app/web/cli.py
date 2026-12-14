@@ -1,4 +1,4 @@
-"""Run or inspect the local-only workbench."""
+"""Run or inspect the loopback-bound workbench."""
 import argparse
 import json
 import logging
