@@ -50,9 +50,7 @@ Cognition Gateway 为 Agent 提供按任务检索的个人上下文。正式认�
 
 每客户端生成独立的至少 32 字节随机令牌，采用 URL 安全 Base64 表示。服务端 `clients.json` 保存 SHA-256 摘要、客户端标识和权限。令牌通过安全渠道交给客户端，在客户端使用环境变量或秘密存储。轮换时使用同目录原子替换更新摘要，撤销时删除对应条目。更新后的请求使用新凭据表，已受理的请求可在当前时限内结束。文件缺失或更新无效时，认证停止放行。
 
-```bash
-python3 -c 'import secrets, hashlib; token = secrets.token_urlsafe(32); print(token); print(hashlib.sha256(token.encode()).hexdigest())'
-```
+生成命令会将原始令牌直接写入客户端的私有文件，并只输出待登记的摘要。见[生成令牌和配置凭据文件](cognition-gateway-deployment.md#2-获取-token-和-clientsjson)。
 
 | 权限 | 用途 |
 | --- | --- |
@@ -95,6 +93,8 @@ bearer_token_env_var = "DENGCONG_CODEX_CONTEXT_TOKEN"
   }
 }
 ```
+
+**OpenCode v2** 在 `mcp.servers` 配置远程 MCP，使用 `Authorization: Bearer {env:DENGCONG_OPENCODE_CONTEXT_TOKEN}`。共享后台从自己的服务环境中读取令牌。完整的生成、登记、客户端配置、验证和轮换命令见部署手册的 [OpenCode](cognition-gateway-deployment.md#opencode) 章节。
 
 **自建 Agent** 使用 Streamable HTTP MCP 客户端，发送自己的 `Authorization: Bearer …`，初始化后按名称调用工具。以下代码使用与仓库一致的 SDK 2.3.0 客户端 API。
 
