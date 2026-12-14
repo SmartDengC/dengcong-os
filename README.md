@@ -2,11 +2,11 @@
 
 DengCong OS 是运行在本地的个人认知与决策 MCP 服务。客户端可以读取独立 Skill 仓库中的认知资料、查询 PostgreSQL 中的长期记忆，并按需连接 SuperMew 知识库和模型服务来辅助或模拟决策。个人认知资料由独立的 Skill 仓库和 Git 管理。
 
-决策可以按用户要求保存，保存后可关联反馈并生成认知更新候选。候选通过本地 CLI 审核，批准后进入待发布状态。V0.6 支持私有 Git 版本、完整发布差异、人工发布与恢复、历史回滚和脱敏导出。默认继续读取 legacy Skill。迁移、受管配置、CLI 和 MCP 验收见 [V0.6 发布与运维](docs/publication-v0.6.md)。
+决策可以按用户要求保存，保存后可关联反馈并生成认知更新候选。候选通过本地 CLI 审核，批准后进入待发布状态。V0.6 支持私有 Git 版本、完整发布差异、人工发布与恢复、历史回滚和脱敏导出。默认继续读取 legacy Skill。迁移、受管配置、CLI 和 MCP 验收见 [V0.6 发布与运维](docs/v0.6-认知版本管理与发布.md)。
 
 ## V1.0 本地工作台
 
-首次使用先备份并执行显式迁移，再由本人开启本地 Web。运行命令、恢复演练与真人验收见 [工作台部署手册](docs/workbench-v1.0.md)，接口和鉴权见 [HTTP API](docs/workbench-api-v1.md)。原有 STDIO MCP 继续独立运行。
+首次使用先备份并执行显式迁移，再由本人开启本地 Web。运行命令、恢复演练与真人验收见 [工作台部署手册](docs/工作台-v1.0-部署手册.md)，接口和鉴权见 [HTTP API](docs/工作台-HTTP接口.md)。原有 STDIO MCP 继续独立运行。
 
 ### 本地启动 Web 工作台（8766 端口）
 
@@ -44,11 +44,11 @@ uv run --env-file .env python -m app.memory.cli check
 uv run --env-file .env python -m app.memory.cli init
 
 # 可选：导入示例决策并验证搜索
-uv run --env-file .env python -m app.memory.cli import-decision docs/decision-0001.yaml
+uv run --env-file .env python -m app.memory.cli import-decision docs/示例决策-0001.yaml
 uv run --env-file .env python -m app.memory.cli search Python --kind decision
 ```
 
-`check` 只检查连接，`init` 用于创建基础记忆表。导入后搜索 `Python` 应命中 `DEC-0001`。同一记录可以重复导入，同 ID 的不同内容会报错。使用决策保存或候选功能前，按 [V0.5 认知进化说明](docs/evolution-v0.5.md) 备份数据库并初始化相关表。
+`check` 只检查连接，`init` 用于创建基础记忆表。导入后搜索 `Python` 应命中 `DEC-0001`。同一记录可以重复导入，同 ID 的不同内容会报错。使用决策保存或候选功能前，按 [V0.5 认知进化说明](docs/v0.5-认知进化引擎.md) 备份数据库并初始化相关表。
 
 ### 接入 MCP 客户端
 
@@ -72,7 +72,7 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 
 修改配置后重启客户端，可先调用 `get_cognition_version` 检查 Skill 是否可读。若需在终端手动启动，可执行 `uv run --locked --env-file .env dengcong-mcp`，进程会等待客户端通过标准输入发送 MCP 消息。
 
-外部 Agent 可通过独立只读服务按任务读取已验证的 managed 认知和获授权的上下文。工具契约、远程认证、部署和客户端配置见 [Cognition Gateway](docs/cognition-gateway.md)。
+外部 Agent 可通过独立只读服务按任务读取已验证的 managed 认知和获授权的上下文。工具契约、远程认证、部署和客户端配置见 [Cognition Gateway](docs/认知网关-设计与接口.md)。
 
 ## MCP 工具
 
@@ -105,11 +105,11 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 
 ## 功能文档
 
-- [V0.3 SuperMew 知识库](docs/supermew-v0.3.md)介绍检索接口、认证配置和联调。
-- [V0.4 双模式决策](docs/agent-v0.4.md)介绍模型配置、证据来源和调用示例。
-- [V0.5 认知进化](docs/evolution-v0.5.md)介绍数据库初始化、反馈关联和候选审批。
-- [V0.6 发布与运维](docs/publication-v0.6.md)介绍受管版本、显式迁移、发布恢复、回滚和脱敏导出。
-- [V0.7 认知评估](docs/evaluation-v0.7.md)介绍题面与标签隔离、显式迁移、历史版本 A/B、评分及反馈桥接。
+- [V0.3 SuperMew 知识库](docs/v0.3-SuperMew知识库适配.md)介绍检索接口、认证配置和联调。
+- [V0.4 双模式决策](docs/v0.4-双模式决策引擎.md)介绍模型配置、证据来源和调用示例。
+- [V0.5 认知进化](docs/v0.5-认知进化引擎.md)介绍数据库初始化、反馈关联和候选审批。
+- [V0.6 发布与运维](docs/v0.6-认知版本管理与发布.md)介绍受管版本、显式迁移、发布恢复、回滚和脱敏导出。
+- [V0.7 认知评估](docs/v0.7-认知评估与校准.md)介绍题面与标签隔离、显式迁移、历史版本 A/B、评分及反馈桥接。
 
 ## 测试
 

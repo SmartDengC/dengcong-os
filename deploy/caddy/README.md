@@ -4,10 +4,10 @@
 
 ## 首次部署
 
-首次部署 Gateway 时，先查看[完整部署手册](../../docs/cognition-gateway-deployment.md)中的 systemd、环境文件和客户端凭据步骤。
+首次部署 Gateway 时，先查看[完整部署手册](../../docs/认知网关-部署手册.md)中的 systemd、环境文件和客户端凭据步骤。
 
 1. 确认服务器已安装 Docker Engine 和 Compose V2，且 TCP `80`、`443`、`2019` 可用。公网防火墙允许 TCP `80/443`，Caddy 管理端口 `2019` 与 Gateway 的 `8766` 仅监听回环。容器使用 [host 网络](https://docs.docker.com/engine/network/drivers/host/)访问宿主机的 Gateway。
-2. 将认知域名的 DNS 指向该服务器，在本目录的 `.env` 中设置 `COGNITION_GATEWAY_HOST`，格式见 [`.env.example`](.env.example)。只填写小写域名，不含协议、端口或路径。将 Gateway 的 `DENGCONG_CONTEXT_PUBLIC_URL` 设置为 `https://<同一域名>/mcp`。Gateway 的 systemd、数据库及凭据说明见 [认知 Gateway](../../docs/cognition-gateway.md#systemd-与-caddy)。
+2. 将认知域名的 DNS 指向该服务器，在本目录的 `.env` 中设置 `COGNITION_GATEWAY_HOST`，格式见 [`.env.example`](.env.example)。只填写小写域名，不含协议、端口或路径。将 Gateway 的 `DENGCONG_CONTEXT_PUBLIC_URL` 设置为 `https://<同一域名>/mcp`。Gateway 的 systemd、数据库及凭据说明见 [认知 Gateway](../../docs/认知网关-设计与接口.md#systemd-与-caddy)。
 3. 在本目录构建和校验配置，再启动 Caddy。此处的容器取代同一服务器上的独立 Caddy 启动步骤。
 
 ```bash
