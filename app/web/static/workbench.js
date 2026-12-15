@@ -358,7 +358,7 @@ function showFeedback(id) {
   navigate("feedback");
   return feedbackDetail(id);
 }
-async function feedbackDetail(id, offset = 0) {
+async function feedbackDetail(id, offset = 0, previousStatus = "unanalysed") {
   state.feedback = id;
   clearTimeout(state.poll);
   const node = byId("feedback-detail"), form = byId("analysis-form");
@@ -366,9 +366,13 @@ async function feedbackDetail(id, offset = 0) {
   try {
     const result = await api("/feedback/" + encodeURIComponent(id) + "?offset=" + offset);
     if (state.feedback !== id || byId("view-feedback").hidden) return;
+    const latest = result.attempts[0];
+    const analysisStatus = offset === 0 ? latest?.status || "unanalysed" : previousStatus;
+    const candidates = new Map(result.proposals.map((item) => [item.proposal_id, item.status]));
     clear(node);
     node.append(element("h3", result.feedback.title), element("p", result.feedback.body, "text-block"));
-    meta(node, [["发生日期", result.feedback.occurred_on], ["反馈审核状态", labels[result.feedback.status] || result.feedback.status]]);
+    meta(node, [["发生日期", result.feedback.occurred_on], ["分析状态", analysisLabels[analysisStatus] || analysisStatus]]);
+    if (analysisStatus === "no_change") node.append(element("p", "本次分析未生成候选规则。"));
     if (result.decision) rowButton(node, "查看关联决策", mode(result.decision.mode), () => {
       navigate("history"); loadHistoryDetail(result.decision.run_id);
     });
@@ -383,15 +387,17 @@ async function feedbackDetail(id, offset = 0) {
         if (value && names[key]) detail(node, names[key], [value].flat().join("\n"));
       }
       detail(node, "分析结论", attempt.report?.result?.rationale);
-      if (attempt.proposal_id) rowButton(node, "查看候选", label, () => showProposal(attempt.proposal_id));
+      if (attempt.proposal_id && !candidates.has(attempt.proposal_id)) candidates.set(attempt.proposal_id, null);
     }
-    for (const item of result.proposals.filter((p) => !result.attempts.some((a) => a.proposal_id === p.proposal_id))) {
-      rowButton(node, "查看关联候选", labels[item.status] || item.status, () => showProposal(item.proposal_id));
+    if (candidates.size) {
+      node.append(element("h3", "关联候选规则"));
+      for (const [proposalId, proposalStatus] of candidates) {
+        rowButton(node, "查看候选", labels[proposalStatus] || proposalStatus, () => showProposal(proposalId));
+      }
     }
-    if (offset > 0) rowButton(node, "较新的分析", "", () => feedbackDetail(id, Math.max(0, offset - 10)));
-    if (result.next_offset !== null) rowButton(node, "更早的分析", "", () => feedbackDetail(id, result.next_offset));
+    if (offset > 0) rowButton(node, "较新的分析", "", () => feedbackDetail(id, Math.max(0, offset - 10), analysisStatus));
+    if (result.next_offset !== null) rowButton(node, "更早的分析", "", () => feedbackDetail(id, result.next_offset, analysisStatus));
     if (offset > 0) return;
-    const latest = result.attempts[0];
     const active = latest && ["queued", "running"].includes(latest.status);
     form.dataset.reanalyze = String(Boolean(latest || result.proposals.length));
     form.hidden = Boolean(active);
