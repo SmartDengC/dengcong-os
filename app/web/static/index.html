@@ -85,6 +85,16 @@
             <label class="check consent"><input name="consent" type="checkbox" required>允许将本次问题及所选证据发送给已配置模型</label>
             <div class="actions"><button class="primary" type="submit">运行决策</button><button id="cancel-decision" class="subtle" type="button" hidden>停止等待</button></div>
             <p id="decision-status" class="status" role="status"></p>
+            <details id="question-history" class="detail">
+              <summary>提问记录</summary>
+              <p>有效提问会自动保存，可逐条删除。</p>
+              <p id="question-history-status" class="status" role="status"></p>
+              <div id="question-history-list" class="list"></div>
+              <div class="actions">
+                <button id="question-history-prev" class="subtle" type="button" hidden>上一页</button>
+                <button id="question-history-next" class="subtle" type="button" hidden>下一页</button>
+              </div>
+            </details>
           </form>
           <section class="panel"><div class="section-head"><h2>结果与证据</h2></div><div id="decision-result" class="empty">就绪。提交问题后在这里查看结论。</div></section>
         </div>

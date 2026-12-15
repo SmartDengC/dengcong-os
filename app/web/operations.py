@@ -1,7 +1,7 @@
-"""One additive ledger for explicit Web writes and ambiguous model requests."""
+"""Workbench schema, question history, and the ledger for explicit writes."""
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, String, inspect, select
+from sqlalchemy import CheckConstraint, DateTime, Index, String, inspect, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
@@ -13,7 +13,7 @@ from app.evolution.store import _time
 from app.memory.service import Memory, serialize
 from app.web.security import WebError
 
-SCHEMA_REVISION = 2
+SCHEMA_REVISION = 3
 
 
 class WebBase(DeclarativeBase):
@@ -44,6 +44,14 @@ class WebOperation(WebBase):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class WebQuestion(WebBase):
+    __tablename__ = "web_questions"
+    __table_args__ = (Index("ix_web_questions_created_at_id", "created_at", "id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    question: Mapped[str | None] = mapped_column(String(2000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 def migrate(engine) -> None:
     from app.web.analysis import AnalysisAttempt, AnalysisCall
     from app.web.governance import GovernanceOperation
@@ -61,22 +69,64 @@ def migrate(engine) -> None:
                     "SELECT revision FROM evaluation_schema_revision WHERE revision=1",
                 )):
                     raise WebError(503, "migration_required", "现有数据库版本不符合要求。")
+                target_revisions = set(range(1, SCHEMA_REVISION + 1))
                 if WebSchema.__tablename__ in tables:
                     revisions = set(bind.execute(select(WebSchema.__table__.c.revision)).scalars())
-                    if revisions not in (set(), {1}, {1, SCHEMA_REVISION}):
+                    if revisions != set(range(1, len(revisions) + 1)) or not revisions <= target_revisions:
                         raise WebError(503, "schema_unavailable", "工作台数据库版本不受支持。")
                 else:
                     revisions = set()
                 WebBase.metadata.create_all(bind, tables=[
                     WebSchema.__table__, WebOperation.__table__, AnalysisAttempt.__table__,
-                    AnalysisCall.__table__, GovernanceOperation.__table__,
+                    AnalysisCall.__table__, GovernanceOperation.__table__, WebQuestion.__table__,
                 ])
-                for revision in sorted({1, SCHEMA_REVISION} - revisions):
+                for revision in sorted(target_revisions - revisions):
                     bind.execute(WebSchema.__table__.insert().values(
                         revision=revision, created_at=datetime.now(timezone.utc), actor="local_operator",
                     ))
     except (SQLAlchemyError, PublicationError):
         raise WebError(503, "migration_failed", "无法完成工作台迁移，请检查数据库与迁移权限。") from None
+
+
+def _require_question_schema(session):
+    if session.get(WebSchema, 3) is None:
+        raise WebError(503, "migration_required", "请先完成提问记录的工作台迁移。")
+
+
+def record_question(engine, submission_id, question):
+    with Session(engine) as session:
+        _require_question_schema(session)
+        session.add(WebQuestion(id=submission_id, question=question, created_at=datetime.now(timezone.utc)))
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            if session.get(WebQuestion, submission_id) is None:
+                raise
+            raise WebError(409, "submission_already_received", "这次提问已提交，请查看提问记录。") from None
+
+
+def list_questions(engine, limit, offset):
+    with Session(engine) as session:
+        _require_question_schema(session)
+        rows = session.scalars(select(WebQuestion).where(WebQuestion.question.is_not(None))
+                               .order_by(WebQuestion.created_at.desc(), WebQuestion.id.desc())
+                               .offset(offset).limit(limit + 1)).all()
+        return {
+            "questions": [{"id": row.id, "question": row.question, "created_at": _time(row.created_at)}
+                          for row in rows[:limit]],
+            "next_offset": offset + limit if len(rows) > limit else None,
+        }
+
+
+def delete_question(engine, question_id):
+    with Session(engine) as session, session.begin():
+        _require_question_schema(session)
+        row = session.get(WebQuestion, question_id)
+        if row is None:
+            raise WebError(404, "not_found", "未找到提问记录。")
+        # Clear the text but retain the submission ID so a delayed retry cannot restore it.
+        row.question = None
 
 
 def pending(engine) -> list[dict]:

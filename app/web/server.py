@@ -25,11 +25,11 @@ from app.cognition.service import PublicationError
 from app.cognition.store import reviewed_data_digest
 from app.evaluation.models import EvaluationError, check_text
 from app.evolution.models import ProposalStatus
-from app.evolution.service import _redact, require_evolution
+from app.evolution.service import _redact, require_evolution, safe_text
 from app.evolution.store import EvolutionError
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.ops.health import status
-from app.web.operations import Journal
+from app.web.operations import Journal, delete_question, list_questions, record_question
 from app.web.security import Security, WebConfig, WebError, forbidden
 
 SC = StringConstraints
@@ -75,6 +75,7 @@ class Decide(Body):
     prepare_save: bool = False
     authorize_save: bool = False
     request_id: UUID | None = None
+    submission_id: UUID | None = None
 
 
 class SaveDecisionDraft(Body):
@@ -335,6 +336,17 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
     async def decision_detail(request):
         return output(await asyncio.to_thread(services.get_run, identifier(request.path_params["id"])))
 
+    async def questions(request):
+        limit = number(request, "limit", 20, 1, 50)
+        offset = number(request, "offset", 0, 0, 99_999_999)
+        return output(await asyncio.to_thread(lambda: list_questions(services.engine_factory(), limit, offset)))
+
+    async def remove_question(request):
+        await body(request, Body)
+        question_id = identifier(request.path_params["id"])
+        await asyncio.to_thread(lambda: delete_question(services.engine_factory(), question_id))
+        return output({"deleted": True})
+
     async def decide(request):
         data = await body(request, Decide)
         if not data.authorize_model or os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
@@ -353,6 +365,11 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
             if not data.authorize_save or operation_id is None:
                 raise forbidden()
             require_evolution()
+        if data.submission_id is not None:
+            await asyncio.to_thread(lambda: record_question(
+                services.engine_factory(), str(data.submission_id), safe_text(normalized.question, 2000),
+            ))
+        if data.save_run:
             journal = await asyncio.to_thread(Journal, services)
             existing = await asyncio.to_thread(journal.reserve, operation_id, "decision", normalized.model_dump(mode="json"))
             if existing:
@@ -494,6 +511,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("GET", "/api/v1/system/status", system_status),
         ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
         ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/decisions/drafts/{id}/save", save_decision_draft),
+        ("GET", "/api/v1/questions", questions), ("POST", "/api/v1/questions/{id}/delete", remove_question),
         ("POST", "/api/v1/feedback", feedback),
         ("GET", "/api/v1/memory", memory), ("POST", "/api/v1/knowledge/search", knowledge),
         ("GET", "/api/v1/cognition/current", current), ("GET", "/api/v1/cognition/search", cognition),

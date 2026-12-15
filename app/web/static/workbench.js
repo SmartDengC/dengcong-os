@@ -2,6 +2,8 @@
 
 const byId = (id) => document.getElementById(id);
 const state = {csrf: null, epoch: 0, run: null, proposal: null, next: null, abort: null, receipt: new WeakMap(), feedback: null, feedbackPage: 0, feedbackNext: null, poll: null, plan: null};
+const QUESTION_PAGE_SIZE = 20;
+let questionHistoryLoad;
 const labels = {ok: "正常", unavailable: "不可用", degraded: "部分可用", not_tested: "未探测",
   not_configured: "未配置", recovery_required: "需恢复", skipped: "已跳过", empty: "无匹配",
   pending_review: "待审核", approved_pending_publication: "待发布", published: "曾发布", rejected: "已拒绝", stale: "已过期"};
@@ -97,6 +99,10 @@ async function api(path, body, signal) {
 function resetSession(note = "") {
   state.epoch++;
   state.abort?.abort();
+  questionHistoryLoad?.abort();
+  byId("question-history").open = false;
+  clear(byId("question-history-list"));
+  status("question-history-status", "");
   clearTimeout(state.poll);
   state.feedback = null; state.plan = null;
   state.abort = null;
@@ -625,6 +631,55 @@ function showDecisionResult(result) {
   });
 }
 
+async function loadQuestionHistory(offset = 0) {
+  questionHistoryLoad?.abort();
+  const load = new AbortController();
+  questionHistoryLoad = load;
+  const target = byId("question-history-list");
+  const prev = byId("question-history-prev"), next = byId("question-history-next");
+  prev.hidden = next.hidden = true;
+  message(target, "正在读取提问记录…");
+  try {
+    const data = await api("/questions?limit=" + QUESTION_PAGE_SIZE + "&offset=" + offset, undefined, load.signal);
+    if (load.signal.aborted) return;
+    const previousOffset = Math.max(0, offset - QUESTION_PAGE_SIZE);
+    resultList(target, data.questions, (parent, item) => {
+      const entry = element("article", null, "row");
+      const remove = element("button", "删除", "subtle");
+      remove.type = "button";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm("删除这条提问记录？")) return;
+        const epoch = state.epoch;
+        remove.disabled = true;
+        try {
+          await api("/questions/" + item.id + "/delete", {});
+          status("question-history-status", "提问记录已删除。", "success");
+          await loadQuestionHistory(data.questions.length === 1 ? previousOffset : offset);
+        } catch (error) {
+          if (epoch === state.epoch) status("question-history-status", error.message, "error");
+          remove.disabled = false;
+        }
+      });
+      const content = element("div");
+      content.append(element("small", time(item.created_at)), element("p", item.question, "text-block"));
+      entry.append(content, remove);
+      parent.append(entry);
+    }, "暂无提问记录。");
+    prev.hidden = offset === 0;
+    next.hidden = data.next_offset === null;
+    prev.onclick = () => loadQuestionHistory(previousOffset);
+    next.onclick = () => loadQuestionHistory(data.next_offset);
+  } catch (error) {
+    if (!load.signal.aborted) message(target, error.message, true);
+  }
+}
+
+byId("question-history").addEventListener("toggle", () => {
+  if (byId("question-history").open) {
+    status("question-history-status", "");
+    loadQuestionHistory();
+  }
+});
 bindForm("decision-form", async (form) => {
   const save = checked(form, "save");
   const payload = {question: formValue(form, "question"), mode: formValue(form, "mode"),
@@ -632,17 +687,19 @@ bindForm("decision-form", async (form) => {
     include_knowledge: checked(form, "include_knowledge"), save_run: save, prepare_save: !save,
     authorize_save: save, authorize_model: checked(form, "consent")};
   if (save) payload.request_id = revisionKey(form, payload);
+  payload.submission_id = crypto.randomUUID();
   state.abort = new AbortController();
   byId("cancel-decision").hidden = false;
   status("decision-status", "正在运行决策…");
   try {
     const result = await api("/decisions", payload, state.abort.signal);
     showDecisionResult(result);
-    status("decision-status", result.run_id ? "结果已保存。可在决策历史中查看。" : "决策完成，未保存。", "success");
+    status("decision-status", result.run_id ? "结果已保存。可在决策历史中查看。" : "决策完成。问题可在提问记录中查看。", "success");
   } finally {
     state.abort = null; byId("cancel-decision").hidden = true;
+    if (byId("question-history").open) loadQuestionHistory();
   }
-}, (error) => status("decision-status", error.name === "AbortError" ? "已停止等待。若请求保存，请先核对历史。" : error.message, "error"));
+}, (error) => status("decision-status", error.name === "AbortError" ? "已停止等待。可在提问记录中核对提交情况。" : error.message, "error"));
 byId("cancel-decision").addEventListener("click", () => state.abort?.abort());
 byId("history-next").addEventListener("click", () => history(state.next ?? 0));
 bindForm("feedback-form", async (form) => {

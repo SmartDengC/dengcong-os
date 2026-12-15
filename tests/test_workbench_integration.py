@@ -26,7 +26,7 @@ from app.evolution.store import EvolutionStore
 from app.memory.service import MemoryStore
 from app.ops.health import backup_manifest
 from app.web import cli
-from app.web.operations import Journal, migrate, pending, reconcile
+from app.web.operations import Journal, list_questions, migrate, pending, reconcile, record_question
 from app.web.security import WebConfig
 from app.web.server import create_app
 from test_evaluation import MockModel, execute, freeze, make_case
@@ -187,6 +187,9 @@ def test_postgresql_workbench_migration_and_backup_restore(local_postgres, tmp_p
     migrate(engine)
     migrate(engine)
     assert evolution.get_run(run_snapshot) == expected_run
+    question_id = str(uuid4())
+    record_question(engine, question_id, "独立保存的合成提问")
+    original_questions = list_questions(engine, 20, 0)
     application = _services(engine, publication)
     journal = Journal(application)
     request_id = str(uuid4())
@@ -213,6 +216,7 @@ def test_postgresql_workbench_migration_and_backup_restore(local_postgres, tmp_p
     assert restored.current().raw == initial.raw
     assert restored_services.get_cognition_proposal(proposal["proposal_id"])["review_events"]
     assert restored_services.get_run(run_snapshot) == expected_run
+    assert list_questions(restored_engine, 20, 0) == original_questions
     assert report(EvaluationStore(restored_engine), eval_id) == report(evaluation, eval_id)
     with restored_engine.connect() as conn:
         assert conn.scalar(select(func.count()).select_from(DecisionRun)) == 1

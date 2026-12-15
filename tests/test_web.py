@@ -21,7 +21,7 @@ from app.evolution.store import EvolutionStore
 from app.knowledge.provider import KnowledgeChunk
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.memory.service import Memory, MemoryStore
-from app.web.operations import WebOperation, migrate
+from app.web.operations import WebOperation, WebQuestion, WebSchema, list_questions, migrate
 from app.web.security import WebConfig
 from app.web.server import create_app
 
@@ -512,12 +512,15 @@ def test_feedback_index_and_analysis_write_gate(web):
     }).status_code == 403
 
 
-def test_decision_reports_model_read_timeout(web):
+def test_question_history_keeps_submission_when_model_times_out(web):
     from app.agent.service import ChatModel
 
-    _, _, _, _, services, config = web
+    _, _, engine, _, services, config = web
+    submission_id = str(uuid4())
+    payload = decision(submission_id=submission_id)
 
     def slow(request):
+        assert list_questions(engine, 20, 0)["questions"][0]["id"] == submission_id
         raise httpx.ReadTimeout("private upstream response", request=request)
 
     async def predict(request, model):
@@ -527,10 +530,70 @@ def test_decision_reports_model_read_timeout(web):
                       transport=httpx.MockTransport(slow))
     services = replace(services, decider=predict, model_factory=lambda: model)
     with TestClient(create_app(config, services=services), base_url=ORIGIN, client=("127.0.0.1", 5555)) as client:
-        response = client.post("/api/v1/decisions", headers=auth_headers(client), json=decision())
+        response = client.post("/api/v1/decisions", headers=auth_headers(client), json=payload)
+        assert client.get("/api/v1/questions").json()["questions"][0]["question"] == payload["question"]
+        assert client.get("/api/v1/decisions").json()["runs"] == []
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "model_timeout"
     assert "private upstream response" not in response.text
+
+
+def test_question_history_authentication_pagination_and_independent_delete(web):
+    client, model, engine, _, services, config = web
+    question_id = str(uuid4())
+    delete_path = f"/api/v1/questions/{question_id}/delete"
+    assert client.get("/api/v1/questions").status_code == 401
+    assert client.post(delete_path, json={}, headers={"Origin": ORIGIN}).status_code == 401
+    headers = auth_headers(client)
+    legacy = client.post("/api/v1/decisions", json=save_request(), headers=headers)
+    assert legacy.status_code == 200
+    assert client.get("/api/v1/questions").json() == {"questions": [], "next_offset": None}
+
+    rejected = decision(submission_id=question_id, authorize_model=False)
+    assert client.post("/api/v1/decisions", json=rejected, headers=headers).status_code == 403
+    saved = save_request(submission_id=question_id, question="合成问题一")
+    run = client.post("/api/v1/decisions", json=saved, headers=headers)
+    assert run.status_code == 200
+    draft = decision(submission_id=str(uuid4()), question="合成问题二")
+    assert client.post("/api/v1/decisions", json=draft, headers=headers).status_code == 200
+    for payload in (saved, draft):
+        replay = client.post("/api/v1/decisions", json=payload, headers=headers)
+        assert replay.status_code == 409 and replay.json()["error"]["code"] == "submission_already_received"
+    assert len(model.calls) == 3
+
+    with TestClient(create_app(config, services=services), base_url=ORIGIN, client=("127.0.0.1", 5555)) as reopened:
+        fresh_headers = auth_headers(reopened)
+        first = reopened.get("/api/v1/questions?limit=1")
+        assert first.headers["cache-control"] == "no-store"
+        assert first.json()["questions"][0]["question"] == draft["question"]
+        assert first.json()["next_offset"] == 1
+        second = reopened.get("/api/v1/questions?limit=1&offset=1").json()
+        assert second["questions"][0]["question"] == saved["question"] and second["next_offset"] is None
+        assert reopened.post(delete_path, json={}, headers={"Origin": ORIGIN}).status_code == 403
+        assert reopened.post(delete_path, json={}, headers=fresh_headers).json() == {"deleted": True}
+        assert reopened.post("/api/v1/decisions", json=saved, headers=fresh_headers).status_code == 409
+        assert [item["id"] for item in reopened.get("/api/v1/questions").json()["questions"]] == [draft["submission_id"]]
+        run_id = run.json()["run_id"]
+        assert reopened.get(f"/api/v1/decisions/{run_id}").json() == run.json()
+
+    with engine.connect() as connection:
+        assert connection.scalar(select(WebQuestion.question).where(WebQuestion.id == question_id)) is None
+
+
+def test_question_history_migrates_web_revision_two(web):
+    client, _, engine, _, _, _ = web
+    with engine.begin() as connection:
+        WebQuestion.__table__.drop(connection)
+        connection.execute(WebSchema.__table__.delete().where(WebSchema.revision == 3))
+    headers = auth_headers(client)
+    pending = decision(submission_id=str(uuid4()))
+    assert client.post("/api/v1/decisions", json=pending, headers=headers).json()["error"]["code"] == "migration_required"
+    migrate(engine)
+    migrate(engine)
+    with engine.connect() as connection:
+        assert set(connection.scalars(select(WebSchema.revision))) == {1, 2, 3}
+    assert client.get("/api/v1/questions").json() == {"questions": [], "next_offset": None}
+    assert client.post("/api/v1/decisions", json=pending, headers=headers).status_code == 200
 
 
 @pytest.mark.parametrize("credential", ["Ab3k%z", "自定义治理口令", "Xy19-6Kf2!tV98Lb40@Z", TOKEN[::-1]])
