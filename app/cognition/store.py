@@ -14,8 +14,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from app.cognition.repository import Manifest, Version, canonical, digest
-from app.cognition.service import PublicationError
+from app.cognition.service import PublicationError, RecoveryRequired
 from app.evolution.models import CognitionProposal, CognitionReviewEvent
+from app.evolution.store import TRUSTED_REVIEWERS
 
 ADVISORY_LOCK = 0x44454E47434F4E47
 
@@ -134,7 +135,7 @@ def publication_approval(session: Session, proposal_id: str, baseline: Version):
             CognitionReviewEvent.proposal_id == row.id, CognitionReviewEvent.action == "approve",
             CognitionReviewEvent.previous_status == "pending_review",
             CognitionReviewEvent.new_status == "approved_pending_publication",
-            CognitionReviewEvent.reviewer == "local_cli",
+            CognitionReviewEvent.reviewer.in_(TRUSTED_REVIEWERS),
         )
     ).all()
     if len(reviews) != 1:
@@ -268,14 +269,14 @@ class PublicationStore:
             or operation.plan_digest != operation.idempotency_key
             or operation.manifest != manifest.model_dump(mode="json")
         ):
-            raise PublicationError("recovery_required: Git and database versions disagree")
+            raise RecoveryRequired("recovery_required: Git and database versions disagree")
         event = session.scalar(select(PublicationEvent).where(
             PublicationEvent.operation_id == row.operation_id, PublicationEvent.action == row.operation_type,
         ))
         if (event is None or event.version_id != row.id or event.previous_version_id != row.parent_version_id
                 or event.proposal_id != row.proposal_id or event.review_event_id != manifest.review_event_id
                 or event.actor != manifest.actor or event.reason != operation.reason):
-            raise PublicationError("recovery_required: publication event is missing or inconsistent")
+            raise RecoveryRequired("recovery_required: publication event is missing or inconsistent")
 
     def finalize(self, session: Session, op: PublicationOperation, version: Version) -> None:
         manifest = version.manifest
@@ -300,7 +301,8 @@ class PublicationStore:
             if (proposal is None or proposal.status != "approved_pending_publication" or event is None
                     or event.proposal_id != proposal.id or event.action != "approve"
                     or event.previous_status != "pending_review" or event.new_status != "approved_pending_publication"
-                    or event.reviewer != "local_cli" or event.created_at != proposal.reviewed_at
+                    or event.reviewer not in TRUSTED_REVIEWERS or event.created_at != proposal.reviewed_at
+                    or not event.reason.strip()
                     or binding is None or binding.proposal_digest != manifest.proposal_digest
                     or binding.base_git_commit != op.expected_git_commit
                     or previous is None or binding.base_content_sha256 != previous.content_sha256

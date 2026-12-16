@@ -1,0 +1,28 @@
+[Unit]
+Description=DengCong OS read-only Cognition Gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Use the existing managed Git repository owner. The unit mounts it read-only.
+User=dengcong
+Group=dengcong
+WorkingDirectory=/srv/dengcong-os
+EnvironmentFile=/etc/dengcong-context/context.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/dengcong-os/.venv/bin/python -m app.context_mcp_server --transport streamable-http
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadOnlyPaths=/srv/dengcong-data/managed.git /etc/dengcong-context
+
+[Install]
+WantedBy=multi-user.target

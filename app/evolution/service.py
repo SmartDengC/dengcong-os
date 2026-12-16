@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.agent.service import Judgment, Request, SourceResult
 from app.cognition.publication import cognition_mode, get_active_snapshot
 from app.cognition.service import PublicationError, SkillSection, SkillSnapshot, search_sections
-from app.evolution.store import EvolutionError, EvolutionStore
+from app.evolution.store import AnalysisFailure, EvolutionError, EvolutionStore
 from app.memory.service import MemoryStore, configured_engine
 
 ANALYSIS_VERSION = 1
@@ -413,7 +413,7 @@ def model_output(raw: str, schema):
     try:
         result = schema.validate_json(cleaned)
     except ValidationError:
-        raise EvolutionError("Evolution model did not return the required schema") from None
+        raise AnalysisFailure("invalid_model_schema", "Evolution model did not return the required schema") from None
     decoded = result.model_dump()
     _reject_review_instructions(decoded)
     for text in _text_fields(decoded):
@@ -425,7 +425,7 @@ def model_output(raw: str, schema):
 def validate_candidate(candidate: Candidate, context: Context) -> list[dict]:
     ids = list(dict.fromkeys(candidate.evidence_ids))
     if "F1" not in ids or set(ids) - context.evidence.keys():
-        raise EvolutionError("Candidate must cite the current feedback and only supplied evidence")
+        raise AnalysisFailure("invalid_evidence", "Candidate must cite the current feedback and only supplied evidence")
 
     cognition = [key for key in ids if key in context.current_sections]
     if candidate.proposal_type == "add" and candidate.old_rule is not None:
@@ -437,13 +437,13 @@ def validate_candidate(candidate: Candidate, context: Context) -> list[dict]:
             and context.evidence[key]["source"]["heading"] == candidate.target_heading
         ]
         if not matching:
-            raise EvolutionError("Target heading does not match a cited current Skill section")
+            raise AnalysisFailure("invalid_evidence", "Target heading does not match a cited current Skill section")
         if candidate.old_rule and not any(
             candidate.old_rule in context.current_sections[key].content
             and candidate.old_rule in context.evidence[key]["text"]
             for key in matching
         ):
-            raise EvolutionError("Old rule does not match the cited current Skill text")
+            raise AnalysisFailure("invalid_evidence", "Old rule does not match the cited current Skill text")
     if candidate.proposal_type != "add" and not (candidate.target_heading and candidate.old_rule):
         raise EvolutionError("An existing rule change requires a real heading and old rule excerpt")
     if not cognition or PERMANENT_RULE.search(" ".join([candidate.proposed_rule, *candidate.conditions])):

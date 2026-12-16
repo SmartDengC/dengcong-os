@@ -398,12 +398,12 @@ def test_bridge_requires_operator_enablement_is_idempotent_and_retires_holdout(w
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgresql"], indirect=True)
-def test_additive_migration_and_history_import_uses_only_a_draft(backend, tmp_path, monkeypatch):
+def test_additive_migration_and_history_import_uses_only_a_draft(backend, tmp_path, monkeypatch, confirmed_decision_file):
     url = backend if backend is not None else f"sqlite:///{tmp_path / 'new.sqlite'}"
     publication, _ = initialize(url, tmp_path, monkeypatch)
     publication.store.migrate()
     memory = MemoryStore(publication.store.engine)
-    original = import_decision(memory, Path("docs/decision-0001.yaml"))
+    original = import_decision(memory, confirmed_decision_file)
     store = EvaluationStore(publication.store.engine)
     store.migrate(REASON)
     store.migrate(REASON)

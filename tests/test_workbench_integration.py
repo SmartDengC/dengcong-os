@@ -26,12 +26,14 @@ from app.evolution.store import EvolutionStore
 from app.memory.service import MemoryStore
 from app.ops.health import backup_manifest
 from app.web import cli
-from app.web.operations import Journal, migrate, pending, reconcile
+from app.web.operations import Journal, list_questions, migrate, pending, reconcile, record_question
 from app.web.security import WebConfig
 from app.web.server import create_app
 from test_evaluation import MockModel, execute, freeze, make_case
 from test_publication import bootstrap, candidate, local_postgres, source_skill
-from test_web import ORIGIN, TOKEN, MockDecider, MockKnowledge, auth_headers, decision, save_request
+from test_web import (
+    ORIGIN, PROXY_HEADERS, PUBLIC_ORIGIN, TOKEN, MockDecider, MockKnowledge, auth_headers, decision, save_request,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -185,6 +187,9 @@ def test_postgresql_workbench_migration_and_backup_restore(local_postgres, tmp_p
     migrate(engine)
     migrate(engine)
     assert evolution.get_run(run_snapshot) == expected_run
+    question_id = str(uuid4())
+    record_question(engine, question_id, "独立保存的合成提问")
+    original_questions = list_questions(engine, 20, 0)
     application = _services(engine, publication)
     journal = Journal(application)
     request_id = str(uuid4())
@@ -211,6 +216,7 @@ def test_postgresql_workbench_migration_and_backup_restore(local_postgres, tmp_p
     assert restored.current().raw == initial.raw
     assert restored_services.get_cognition_proposal(proposal["proposal_id"])["review_events"]
     assert restored_services.get_run(run_snapshot) == expected_run
+    assert list_questions(restored_engine, 20, 0) == original_questions
     assert report(EvaluationStore(restored_engine), eval_id) == report(evaluation, eval_id)
     with restored_engine.connect() as conn:
         assert conn.scalar(select(func.count()).select_from(DecisionRun)) == 1
@@ -221,3 +227,248 @@ def test_postgresql_workbench_migration_and_backup_restore(local_postgres, tmp_p
     assert json.loads(capsys.readouterr().out)["verified"] is True
     for connection_engine in (engine, restored_engine, admin):
         connection_engine.dispose()
+
+
+GOVERNANCE_TOKEN = "governance-test-only-AfEdSwDe4z1RU6umDk5nkfshyuRkoPx"
+
+
+class EvolutionAnswers:
+    def __init__(self, results=None):
+        from test_publication import CANDIDATE
+
+        self.results = iter(results if results is not None else [CANDIDATE])
+        self.calls = 0
+
+    async def generate(self, system, payload):
+        self.calls += 1
+        if "Analyze the feedback" in system:
+            return json.dumps({"assessment": "研究目标的适用约束。", "conditions": [], "uncertainties": []})
+        return json.dumps(next(self.results))
+
+
+def setup_v11(engine, root, monkeypatch, model):
+    publication, _, initial, evolution = initialize(engine, root, monkeypatch)
+    migrate(engine)
+    for flag in ("WEB_GOVERNANCE", "FEEDBACK", "PUBLICATION"):
+        monkeypatch.setenv(f"DENGCONG_ENABLE_{flag}", "1")
+    services = replace(_services(engine, publication), model_factory=lambda: model)
+    config = WebConfig(
+        "127.0.0.1", 8765, hashlib.sha256(TOKEN.encode()).digest(),
+        governance_hash=hashlib.sha256(GOVERNANCE_TOKEN.encode()).digest(),
+    )
+    return publication, initial, evolution, services, config
+
+
+def v11_client(config, services, *, clock=None):
+    options = {"clock": clock} if clock else {}
+    return TestClient(create_app(config, services=services, **options), base_url=config.origin,
+                      client=("127.0.0.1", 2222), headers=PROXY_HEADERS if config.reverse_proxy else None)
+
+
+def feedback_via_web(client, headers):
+    run = client.post("/api/v1/decisions", headers=headers, json=save_request()).json()
+    response = client.post("/api/v1/feedback", headers=headers, json={
+        "title": "学习 RAG 原理", "feedback": "研究 RAG 机制时希望手写最小链路。",
+        "occurred_on": "2026-12-11", "run_id": run["run_id"], "request_id": str(uuid4()), "confirmed": True,
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def analyse_via_web(client, headers, key, *, reanalyze=False):
+    from time import monotonic, sleep
+
+    attempt = str(uuid4())
+    path = f"/api/v1/feedback/{key}/analyses"
+    request = {"request_id": attempt, "authorize_model": True, "reanalyze": reanalyze}
+    response = client.post(path, headers=headers, json=request)
+    assert response.status_code == 202, response.text
+    repeat = client.post(path, headers=headers, json=request)
+    assert repeat.json()["attempt_id"] == attempt
+    assert client.post(path, headers=headers, json={**request, "reanalyze": not reanalyze}).status_code == 409
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        result = client.get(path + "/" + attempt).json()
+        if result["status"] not in ("queued", "running"):
+            return result
+        sleep(0.01)
+    pytest.fail("feedback analysis did not finish")
+
+
+def verify(client, headers, action, **binding):
+    return client.post("/api/v1/auth/governance/verify", headers=headers, json={
+        "token": GOVERNANCE_TOKEN, "action": action, **binding,
+    })
+
+
+def confirm_payload(client, headers, action, key, plan):
+    fingerprint = plan["plan_digest" if action == "publish" else "recovery_digest"]
+    response = verify(client, headers, action, target=key, digest=fingerprint)
+    assert response.status_code == 200, response.text
+    return {
+        "request_id": str(uuid4()), "reason": "本人已核对本次操作及认知版本。",
+        "digest": fingerprint, "confirmation_text": plan["confirmation_text"],
+        "confirmation_token": response.json()["confirmation_token"],
+    }
+
+
+@pytest.mark.parametrize(("backend", "fault", "access_mode"), [
+    ("sqlite", None, "local"), ("sqlite", "before_git", "local"), ("sqlite", "after_git", "local"),
+    ("postgresql", "after_git", "local"), ("sqlite", None, "reverse_proxy"),
+])
+def test_web_governance_closed_loop(tmp_path, monkeypatch, request, backend, fault, access_mode):
+    from app.cognition.service import PublicationError
+    from test_publication import CANDIDATE
+
+    # First answer has a fabricated reference. Only the corrected answer may be persisted.
+    model = EvolutionAnswers([{**CANDIDATE, "evidence_ids": ["F1", "C999"]}, CANDIDATE])
+    database = f"sqlite:///{tmp_path / 'governance.sqlite'}"
+    if backend == "postgresql":
+        postgres = request.getfixturevalue("local_postgres")
+        name = "governance_" + uuid4().hex
+        admin = create_engine(postgres, isolation_level="AUTOCOMMIT")
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
+        admin.dispose()
+        database = postgres.set(database=name)
+    engine = create_engine(database)
+    publication, initial, _, services, config = setup_v11(engine, tmp_path.resolve(), monkeypatch, model)
+    config = replace(config, access_mode=access_mode, public_origin=PUBLIC_ORIGIN)
+    current_clock = [0.]
+    with v11_client(config, services, clock=lambda: current_clock[0]) as client:
+        headers = auth_headers(client)
+        feedback = feedback_via_web(client, headers)
+        attempt = analyse_via_web(client, headers, feedback)
+        assert attempt["status"] == "candidate" and attempt["model_calls"] == model.calls == 3
+        proposal_id = attempt["proposal_id"]
+        path = f"/api/v1/cognition/proposals/{proposal_id}"
+        pending = client.get(path).json()
+        assert pending["status"] == "pending_review" and not pending["effective"]
+        review = {"request_id": str(uuid4()), "decision": "approve", "reason": "本人确认适用条件。",
+                  "digest": pending["proposal_digest"], "baseline_version_id": str(initial.manifest.version_id)}
+        assert client.post(path + "/review", headers=headers, json=review).status_code == 403
+        assert verify(client, {}, "review").status_code == 403
+        assert client.post("/api/v1/auth/governance/verify", headers=headers, json={
+            "token": TOKEN, "action": "review",
+        }).status_code == 403
+        assert verify(client, headers, "review").status_code == 200
+        current_clock[0] = 301
+        assert client.post(path + "/review", headers=headers, json=review).status_code == 403
+        assert verify(client, headers, "review").status_code == 200
+        assert client.post(path + "/review", headers=headers, json={
+            **review, "baseline_version_id": str(uuid4()),
+        }).status_code == 409
+        accepted = client.post(path + "/review", headers=headers, json=review)
+        assert accepted.status_code == 200, accepted.text
+        assert client.post(path + "/review", headers=headers, json=review).json() == accepted.json()
+        assert client.post(path + "/review", headers=headers,
+                           json={**review, "request_id": str(uuid4())}).status_code == 409
+        assert publication.current().commit == initial.commit
+        preview = client.get(path + "/publication-plan")
+        assert preview.status_code == 200, preview.text
+        plan = preview.json()
+        assert plan["diff"] and plan["current_version_number"] == 1 and plan["version_number"] == 2
+        confirm = confirm_payload(client, headers, "publish", proposal_id, plan)
+        assert client.post(path + "/publish", headers=headers,
+                           json={**confirm, "digest": "0" * 64}).status_code == 409
+        assert client.post(path + "/publish", headers=headers,
+                           json={**confirm, "confirmation_text": "确认"}).status_code == 400
+
+        def interrupt(*args, **kwargs):
+            raise PublicationError("Injected interruption")
+
+        with monkeypatch.context() as simulate:
+            if fault == "before_git":
+                simulate.setattr(publication.repo, "build", interrupt)
+            if fault == "after_git":
+                simulate.setattr(publication.store, "finalize", interrupt)
+            response = client.post(path + "/publish", headers=headers, json=confirm)
+        assert response.status_code == 200, response.text
+        if fault is None:
+            assert response.json()["state"] == "finalized"
+            assert client.post(path + "/publish", headers=headers, json=confirm).json() == response.json()
+        else:
+            assert response.json()["state"] == "recovery_required"
+            op = client.get("/api/v1/cognition/publications").json()["operation_id"]
+            recovery = f"/api/v1/cognition/publications/{op}"
+            recovery_view = client.get(recovery + "/recovery-plan").json()
+            assert recovery_view["recovery_action"] == ("cancel" if fault == "before_git" else "finalize")
+            assert client.post(recovery + "/recover", headers=headers, json=confirm).status_code == 409
+            repair = confirm_payload(client, headers, "recover", op, recovery_view)
+            recovered = client.post(recovery + "/recover", headers=headers, json=repair)
+            assert recovered.status_code == 200, recovered.text
+            assert client.post(recovery + "/recover", headers=headers, json=repair).json() == recovered.json()
+            if fault == "before_git":
+                assert recovered.json()["state"] == "cancelled"
+                assert publication.current().commit == initial.commit
+                retry = confirm_payload(client, headers, "publish", proposal_id, plan)
+                assert client.post(path + "/publish", headers=headers, json=retry).json()["state"] == "finalized"
+            else:
+                assert recovered.json()["state"] == "finalized"
+        assert client.get("/api/v1/cognition/current").json()["version_number"] == 2
+        assert client.get(path).json()["status"] == "published"
+        assert client.post(path + "/publish", headers=headers,
+                           json={**confirm, "request_id": str(uuid4())}).status_code == 409
+    engine.dispose()
+
+
+def test_web_bad_evidence_and_interrupted_attempt_are_retained(tmp_path, monkeypatch):
+    from app.web.analysis import AnalysisStore
+    from test_publication import CANDIDATE
+
+    invalid = {**CANDIDATE, "evidence_ids": ["F1", "C999"]}
+    model = EvolutionAnswers([invalid, invalid, {
+        "outcome": "no_change", "rationale": "现有原则已覆盖。", "confidence": "medium", "uncertainties": [],
+    }])
+    engine = create_engine(f"sqlite:///{tmp_path / 'analysis.sqlite'}")
+    _, _, evolution, services, config = setup_v11(engine, tmp_path.resolve(), monkeypatch, model)
+    with v11_client(config, services) as client:
+        headers = auth_headers(client)
+        feedback = feedback_via_web(client, headers)
+        failed = analyse_via_web(client, headers, feedback)
+        assert failed["error"]["code"] == "invalid_evidence" and failed["model_calls"] == 3
+        assert evolution.list_proposals(None, 10) == []
+    store = AnalysisStore(engine)
+    abandoned = str(uuid4())
+    store.reserve(abandoned, feedback, True)
+    assert store.start(abandoned)
+    store.charge(abandoned, 30)
+    with v11_client(config, services) as client:
+        headers = auth_headers(client)
+        interrupted = client.get(f"/api/v1/feedback/{feedback}/analyses/{abandoned}").json()
+        assert interrupted["status"] == "interrupted" and interrupted["model_calls"] == 1
+        assert model.calls == 3
+        result = analyse_via_web(client, headers, feedback, reanalyze=True)
+        assert result["status"] == "no_change" and model.calls == 5
+        detail = client.get(f"/api/v1/feedback/{feedback}").json()
+        assert [entry["status"] for entry in detail["attempts"]] == ["no_change", "interrupted", "failed"]
+    engine.dispose()
+
+
+@pytest.mark.parametrize("failure", ["http_read", "task_deadline"])
+def test_metered_model_respects_configured_timeout(monkeypatch, failure):
+    from types import SimpleNamespace
+    from app.agent.service import ModelReadTimeout
+    from app.evolution.store import AnalysisFailure
+    from app.web import analysis
+
+    monkeypatch.setenv("DENGCONG_LLM_READ_TIMEOUT_SECONDS", "120")
+    calls, timeouts = [], []
+
+    async def generate(_system, _payload):
+        if failure == "http_read":
+            raise ModelReadTimeout("private response")
+        raise TimeoutError
+
+    async def wait_for(awaitable, timeout):
+        timeouts.append(timeout)
+        return await awaitable
+
+    monkeypatch.setattr(analysis, "asyncio", SimpleNamespace(to_thread=asyncio.to_thread, wait_for=wait_for))
+    model = analysis.MeteredModel(SimpleNamespace(generate=generate), lambda: calls.append("charged"))
+    with pytest.raises(AnalysisFailure) as error:
+        asyncio.run(model.generate("system", "payload"))
+
+    assert calls == ["charged"] and timeouts == [125]
+    assert error.value.code == "model_timeout"
+    assert "private response" not in str(error.value)

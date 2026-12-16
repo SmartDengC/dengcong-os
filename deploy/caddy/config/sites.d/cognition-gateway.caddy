@@ -1,0 +1,19 @@
+{$COGNITION_GATEWAY_HOST} {
+	handle /mcp {
+		reverse_proxy 127.0.0.1:8766 {
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 25s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+https://{$COGNITION_GATEWAY_HOST}:8443 {
+	reverse_proxy 127.0.0.1:8766 {
+		header_up Host {$COGNITION_GATEWAY_HOST}
+	}
+}

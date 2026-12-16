@@ -8,8 +8,11 @@ from sqlalchemy import select
 
 from app.agent import graph as agent_graph
 from app.agent.service import ChatModel, Mode, Request
-from app.cognition.publication import configured_service, get_active_snapshot
+from app.cognition.publication import cognition_mode, configured_service, get_active_snapshot
 from app.cognition.service import PublicationError, search_sections
+from app.context.models import ContextRequest
+from app.context.policy import ClientPolicy
+from app.context.service import ContextService
 from app.evaluation.runner import list_runs
 from app.evaluation.scoring import compare, report
 from app.evolution.graph import propose
@@ -64,6 +67,20 @@ class Services:
 
     def get_cognition_version(self) -> dict:
         return self.snapshot_loader().version_metadata()
+
+    def _managed_context_snapshot(self):
+        if cognition_mode() != "managed":
+            raise PublicationError("Personal context requires managed cognition")
+        return self.publication_factory().current().snapshot()
+
+    def _context(self) -> ContextService:
+        return ContextService(self._managed_context_snapshot, self.engine_factory, self.knowledge_factory)
+
+    async def get_personal_context(self, request: ContextRequest, client: ClientPolicy) -> dict:
+        return (await self._context().query(request, client)).model_dump(mode="json")
+
+    async def get_managed_cognition_version(self, client: ClientPolicy) -> dict:
+        return (await self._context().version(client)).model_dump(mode="json")
 
     def search_memory(self, query: str, limit: int = 5, *, kind: str | None = None) -> dict:
         return {"matches": MemoryStore(self.engine_factory()).search(query, limit, kind=kind)}
@@ -131,13 +148,18 @@ class Services:
             "next_offset": offset + limit if len(rows) > limit and offset + limit <= 10000 else None,
         }
 
-    async def propose_cognition_update(self, feedback_id: str) -> dict:
+    async def propose_cognition_update(self, feedback_id: str, *, reanalyze=False, repair=False,
+                                       trace=None, save_candidate=None, model_wrapper=None) -> dict:
         require_evolution()
         try:
             model = self.model_factory()
         except ValueError:
             raise EvolutionError("Evolution model unavailable; check model configuration and authorization") from None
-        return await propose(feedback_id, self.evolution(), model, current_snapshot)
+        if model_wrapper is not None:
+            model = model_wrapper(model)
+        snapshot_loader = self.snapshot_loader if repair else current_snapshot
+        return await propose(feedback_id, self.evolution(), model, snapshot_loader, reanalyze=reanalyze,
+                             repair=repair, trace=trace, save_candidate=save_candidate)
 
     def list_cognition_proposals(self, status: ProposalStatus | None = None, limit: int = 10) -> dict:
         return {"proposals": self.evolution().list_proposals(status, limit)}

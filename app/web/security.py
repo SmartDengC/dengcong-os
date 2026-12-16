@@ -1,4 +1,4 @@
-"""Loopback configuration, local session capabilities, and bounded rate limits."""
+"""Loopback transport, workbench sessions, and bounded rate limits."""
 import hashlib
 import hmac
 import ipaddress
@@ -19,18 +19,68 @@ def forbidden() -> WebError:
     return WebError(403, "forbidden", "请求来源、权限或确认信息无效。")
 
 
+PUBLIC_ORIGIN = re.compile(
+    r"https://(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?"
+)
+DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+SESSION = "dcos_session"
+CHALLENGE = "dcos_challenge"
+
+
+def public_https_origin(value: str) -> str:
+    error = "DENGCONG_WEB_PUBLIC_ORIGIN must be an HTTPS origin with a valid host and optional port"
+    match = PUBLIC_ORIGIN.fullmatch(value)
+    if match is None:
+        raise ValueError(error)
+    port = int(match["port"]) if match["port"] else 443
+    if not 1 <= port <= 65535:
+        raise ValueError(error)
+    host = match["host"].lower()
+    if host.startswith("["):
+        try:
+            host = f"[{ipaddress.IPv6Address(host[1:-1])}]"
+        except ValueError:
+            raise ValueError(error) from None
+    else:
+        name = host.removesuffix(".")
+        try:
+            host = str(ipaddress.IPv4Address(name))
+        except ValueError:
+            labels = name.split(".")
+            # Browsers interpret numeric endings as IPv4, including legacy number formats.
+            if (len(name) > 253 or any(not DNS_LABEL.fullmatch(label) for label in labels)
+                    or re.fullmatch(r"[0-9]+|0x[0-9a-f]*", labels[-1])):
+                raise ValueError(error) from None
+    authority = host if port == 443 else f"{host}:{port}"
+    return f"https://{authority}"
+
+
 @dataclass(frozen=True)
 class WebConfig:
     host: str
     port: int
     token_hash: bytes = field(repr=False)
     session_seconds: int = 1800
+    governance_hash: bytes | None = field(default=None, repr=False)
+    analysis_hourly_calls: int = 30
+    access_mode: str = "local"
+    public_origin: str = ""
 
     def __post_init__(self):
         if self.host not in {"127.0.0.1", "::1"} or not 1 <= self.port <= 65535:
             raise ValueError("Web requires a literal loopback bind and a valid port")
         if len(self.token_hash) != 32 or not 30 <= self.session_seconds <= 3600:
             raise ValueError("Invalid Web authentication configuration")
+        if self.governance_hash is not None and (
+            len(self.governance_hash) != 32 or hmac.compare_digest(self.governance_hash, self.token_hash)
+        ):
+            raise ValueError("Web governance requires an independent credential")
+        if not 3 <= self.analysis_hourly_calls <= 300:
+            raise ValueError("Invalid hourly Web analysis call limit")
+        if self.access_mode not in {"local", "reverse_proxy"}:
+            raise ValueError("DENGCONG_WEB_ACCESS_MODE must be local or reverse_proxy")
+        if self.reverse_proxy:
+            object.__setattr__(self, "public_origin", public_https_origin(self.public_origin))
 
     @classmethod
     def from_env(cls):
@@ -41,28 +91,60 @@ class WebConfig:
             raise ValueError("Configure a randomly generated URL-safe Web access token")
         try:
             port = int(os.getenv("DENGCONG_WEB_PORT", "8765"))
+            calls = int(os.getenv("DENGCONG_WEB_ANALYSIS_HOURLY_CALLS", "30"))
         except ValueError:
-            raise ValueError("Invalid Web port") from None
-        return cls(os.getenv("DENGCONG_WEB_HOST", "127.0.0.1"), port, hashlib.sha256(token.encode()).digest())
+            raise ValueError("Invalid Web port or analysis limit") from None
+        governance = None
+        if os.getenv("DENGCONG_ENABLE_WEB_GOVERNANCE") == "1":
+            credential = os.getenv("DENGCONG_WEB_GOVERNANCE_TOKEN", "")
+            short_passphrase = 6 <= len(credential) <= 20 and credential.isprintable() and credential == credential.strip()
+            long_token = re.fullmatch(r"[A-Za-z0-9_-]{43,128}", credential) and len(set(credential)) >= 16
+            if not (short_passphrase or long_token):
+                raise ValueError("Configure an independent Web governance passphrase (6–20 characters) or long token")
+            governance = hashlib.sha256(credential.encode()).digest()
+        return cls(os.getenv("DENGCONG_WEB_HOST", "127.0.0.1"), port, hashlib.sha256(token.encode()).digest(),
+                   governance_hash=governance, analysis_hourly_calls=calls,
+                   access_mode=os.getenv("DENGCONG_WEB_ACCESS_MODE", "local"),
+                   public_origin=os.getenv("DENGCONG_WEB_PUBLIC_ORIGIN", ""))
+
+    @property
+    def reverse_proxy(self):
+        return self.access_mode == "reverse_proxy"
 
     @property
     def authority(self):
+        if self.reverse_proxy:
+            return self.public_origin.removeprefix("https://")
         host = f"[{self.host}]" if ":" in self.host else self.host
         return f"{host}:{self.port}"
 
     @property
     def origin(self):
-        return f"http://{self.authority}"
+        return self.public_origin if self.reverse_proxy else f"http://{self.authority}"
 
+    @property
+    def session_cookie(self):
+        return f"__Secure-{SESSION}" if self.reverse_proxy else SESSION
 
-SESSION = "dcos_session"
-CHALLENGE = "dcos_challenge"
+    @property
+    def challenge_cookie(self):
+        return f"__Secure-{CHALLENGE}" if self.reverse_proxy else CHALLENGE
 
 
 @dataclass(frozen=True)
 class Ticket:
     csrf: str
     expires: float
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    session: str
+    action: str
+    target: str
+    digest: str
+    expires: float
+    verified_at: float
 
 
 class Security:
@@ -74,6 +156,9 @@ class Security:
         self.login_attempts = deque()
         self.model_attempts = deque()
         self.knowledge_attempts = deque()
+        self.governance_attempts = deque()
+        self.review_grants: dict[str, float] = {}
+        self.confirmations: dict[str, Confirmation] = {}
 
     def _clean(self, items):
         now = self.clock()
@@ -109,7 +194,7 @@ class Security:
         valid = hmac.compare_digest(hashlib.sha256(token.encode()).digest(), self.config.token_hash)
         if not valid:
             raise WebError(401, "invalid_credentials", "访问口令无效。")
-        self.sessions.pop(request.cookies.get(SESSION, ""), None)
+        self.logout(request.cookies.get(self.config.session_cookie))
         return self._issue(self.sessions, self.config.session_seconds, 16)
 
     def get_session(self, key):
@@ -118,6 +203,51 @@ class Security:
 
     def logout(self, key):
         self.sessions.pop(key or "", None)
+        self.review_grants.pop(key or "", None)
+        for token, entry in list(self.confirmations.items()):
+            if entry.session == key:
+                del self.confirmations[token]
+
+    def require_governance(self):
+        if self.config.governance_hash is None or os.getenv("DENGCONG_ENABLE_WEB_GOVERNANCE") != "1":
+            raise forbidden()
+
+    def verify_governance(self, session, credential, action, target, digest):
+        self.require_governance()
+        self._rate(self.governance_attempts, window=60, count=6)
+        ticket = self.get_session(session)
+        if ticket is None or not hmac.compare_digest(
+            hashlib.sha256(credential.encode()).digest(), self.config.governance_hash,
+        ):
+            raise forbidden()
+        now = self.clock()
+        if action == "review":
+            self.review_grants = {key: when for key, when in self.review_grants.items() if now - when < 300}
+            self.review_grants[session] = now
+            return {"verified": True, "expires_in": min(300, ticket.expires - now)}
+        self._clean(self.confirmations)
+        if len(self.confirmations) >= 64:
+            raise WebError(429, "rate_limited", "未使用的确认已达到上限。", retryable=True)
+        token = secrets.token_urlsafe(32)
+        self.confirmations[token] = Confirmation(session, action, target, digest, min(ticket.expires, now + 120), now)
+        return {"confirmation_token": token, "expires_in": min(120, ticket.expires - now)}
+
+    def require_review(self, session):
+        self.require_governance()
+        when = self.review_grants.get(session)
+        if when is None or self.clock() - when >= 300 or self.get_session(session) is None:
+            raise WebError(403, "verification_required", "请先验证治理凭证。")
+        return self.clock() - when
+
+    def consume_confirmation(self, session, token, action, target, digest):
+        self.require_governance()
+        self._clean(self.confirmations)
+        entry = self.confirmations.get(token)
+        if (entry is None or self.get_session(session) is None
+                or (entry.session, entry.action, entry.target, entry.digest) != (session, action, target, digest)):
+            raise WebError(403, "verification_required", "确认已失效或与当前计划不符。")
+        del self.confirmations[token]
+        return self.clock() - entry.verified_at
 
     def csrf(self, request, ticket):
         signatures = request.headers.getlist("x-csrf-token")
@@ -125,10 +255,8 @@ class Security:
                 and hmac.compare_digest(signatures[0], ticket.csrf))
 
     def validate_transport(self, request):
-        authority = self.config.authority
-        hosts = request.headers.getlist("host")
-        if hosts != [authority]:
-            raise WebError(400, "invalid_host", "仅允许配置的本地地址。")
+        if request.headers.getlist("host") != [self.config.authority]:
+            raise WebError(400, "invalid_host", "仅允许配置的工作台地址。")
         if request.client is not None:
             try:
                 local = ipaddress.ip_address(request.client.host).is_loopback
@@ -136,7 +264,21 @@ class Security:
                 local = False
             if not local:
                 raise forbidden()
-        if request.headers.get("sec-fetch-site") == "cross-site":
+        elif self.config.reverse_proxy:
+            raise forbidden()
+        if self.config.reverse_proxy and request.headers.getlist("x-forwarded-proto") != ["https"]:
+            raise forbidden()
+        site = request.headers.getlist("sec-fetch-site")
+        if len(site) > 1 or (site and "," in site[0]):
+            raise forbidden()
+        # External links may open only the public, static workbench shell.
+        if site == ["cross-site"] and not (
+            self.config.reverse_proxy
+            and request.method == "GET"
+            and request.url.path == "/"
+            and request.headers.getlist("sec-fetch-mode") == ["navigate"]
+            and request.headers.getlist("sec-fetch-dest") == ["document"]
+        ):
             raise forbidden()
         origins = request.headers.getlist("origin")
         if origins and origins != [self.config.origin]:

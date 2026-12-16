@@ -7,13 +7,13 @@ from sqlalchemy import inspect, select, func
 from app.application import services as default_services
 from app.cognition.publication import cognition_mode
 from app.evaluation.models import Run
-from app.web.operations import WebOperation
+from app.web.operations import SCHEMA_REVISION, WebOperation
 
 
 def status(services=default_services) -> dict:
     flags = {name: os.getenv(f"DENGCONG_ENABLE_{name.upper()}") == "1" for name in (
         "web", "model_context", "feedback", "evolution", "publication", "skill_export",
-        "evaluation", "evaluation_model_calls",
+        "evaluation", "evaluation_model_calls", "web_governance",
     )}
     checks = {}
     pending = None
@@ -29,7 +29,8 @@ def status(services=default_services) -> dict:
                 ("evaluation_schema", "evaluation_schema_revision"), ("web_schema", "web_schema_revision"),
             ):
                 revision = connection.exec_driver_sql(f"SELECT MAX(revision) FROM {table}").scalar() if table in tables else None
-                checks[key] = {"status": "ok" if revision == 1 else "unavailable", "revision": revision}
+                expected_revision = SCHEMA_REVISION if key == "web_schema" else 1
+                checks[key] = {"status": "ok" if revision == expected_revision else "unavailable", "revision": revision}
             pending = {
                 "evaluation": connection.scalar(select(func.count()).select_from(Run).where(
                     Run.status.in_(("prepared", "running")),
@@ -78,7 +79,7 @@ def status(services=default_services) -> dict:
         required.append("publication_schema")
     ready = all(checks[name]["status"] == "ok" for name in required)
     return {
-        "milestone": "V1.0", "observed_at": datetime.now(timezone.utc).isoformat(),
+        "milestone": "V1.1", "observed_at": datetime.now(timezone.utc).isoformat(),
         "status": "ok" if ready and all(check["status"] == "ok" for check in checks.values()) else "degraded",
         "ready": ready, "version": version, "checks": checks, "capabilities": flags, "pending_operations": pending,
     }

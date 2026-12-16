@@ -1,10 +1,11 @@
-"""Authenticated local API and static private workbench shell."""
+"""Authenticated workbench API and static shell."""
 import asyncio
 import json
 import logging
 import os
 import re
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Literal
@@ -18,17 +19,18 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
-from app.agent.service import InvalidModelAnswer, Request as DecisionRequest
+from app.agent.service import InvalidModelAnswer, ModelReadTimeout, Request as DecisionRequest, model_read_timeout_seconds
 from app.application import services as default_services
 from app.cognition.service import PublicationError
+from app.cognition.store import reviewed_data_digest
 from app.evaluation.models import EvaluationError, check_text
 from app.evolution.models import ProposalStatus
-from app.evolution.service import _redact, require_evolution
+from app.evolution.service import _redact, require_evolution, safe_text
 from app.evolution.store import EvolutionError
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.ops.health import status
-from app.web.operations import Journal
-from app.web.security import CHALLENGE, SESSION, Security, WebConfig, WebError, forbidden
+from app.web.operations import Journal, delete_question, list_questions, record_question
+from app.web.security import Security, WebConfig, WebError, forbidden
 
 SC = StringConstraints
 Text = Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=2000)]
@@ -41,6 +43,16 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
 }
 MAX_RESPONSE = 1_048_576
+MAX_DECISION_DRAFTS = 32
+DECISION_DRAFT_SECONDS = 900
+
+
+@dataclass(frozen=True)
+class DecisionDraft:
+    owner: str
+    expires: float
+    request: DecisionRequest
+    result: dict
 
 
 class Body(BaseModel):
@@ -61,8 +73,14 @@ class Decide(Body):
     enable_web_search: bool = False
     authorize_model: bool = False
     save_run: bool = False
+    prepare_save: bool = False
     authorize_save: bool = False
     request_id: UUID | None = None
+    submission_id: UUID | None = None
+
+
+class SaveDecisionDraft(Body):
+    authorize_save: bool = False
 
 
 class Feedback(Body):
@@ -99,7 +117,7 @@ def number(request, name, default, low, high):
     values = request.query_params.getlist(name)
     if not values:
         return default
-    if len(values) != 1 or not re.fullmatch(r"[0-9]{1,5}", values[0]) or not low <= int(values[0]) <= high:
+    if len(values) != 1 or not re.fullmatch(r"[0-9]{1,8}", values[0]) or not low <= int(values[0]) <= high:
         raise invalid()
     return int(values[0])
 
@@ -152,6 +170,8 @@ def domain_error(error):
         return WebError(503, "knowledge_unavailable", "SuperMew 当前不可用。", retryable=True)
     if isinstance(error, InvalidModelAnswer):
         return WebError(503, "model_invalid_output", "模型结果未通过格式或证据校验。")
+    if isinstance(error, ModelReadTimeout):
+        return WebError(503, "model_timeout", "模型响应超过读取时限。", retryable=True)
     if isinstance(error, ValidationError):
         return invalid()
     if isinstance(error, (PublicationError, EvaluationError, EvolutionError, ValueError)):
@@ -162,8 +182,11 @@ def domain_error(error):
             return forbidden()
         if "different content" in message or "baseline" in message or "not approved" in message:
             return WebError(409, "conflict", "记录状态或基线已变化。")
+        if any(word in message for word in ("already been", "only pending", "changed after", "review it again",
+                                            "already running", "no longer matches")):
+            return WebError(409, "conflict", "记录或计划已变化，请刷新后重试。")
         if isinstance(error, PublicationError) and "recovery_required" in message:
-            return WebError(503, "recovery_required", "受管认知需要本地对账。")
+            return WebError(503, "recovery_required", "受管认知需要核对。请打开发布恢复。")
         if any(phrase in message for phrase in ("for snapshotting", "invalid evidence reference", "cited missing evidence")):
             return WebError(503, "model_invalid_output", "模型结果未通过证据校验。")
         if isinstance(error, PublicationError) or any(word in message for word in (
@@ -196,7 +219,7 @@ async def until_disconnect(request, awaitable):
                 await task
 
 
-PUBLIC = {"/", "/static/workbench.css", "/static/workbench.js", "/health/live",
+PUBLIC = {"/", "/static/workbench.css", "/static/workbench.js", "/static/favicon.svg", "/health/live",
           "/api/v1/auth/challenge", "/api/v1/auth/login"}
 
 
@@ -209,11 +232,13 @@ class Boundary(BaseHTTPMiddleware):
             security = request.app.state.security
             security.validate_transport(request)
             if request.url.path not in PUBLIC:
-                ticket = security.get_session(request.cookies.get(SESSION))
+                session_key = request.cookies.get(security.config.session_cookie)
+                ticket = security.get_session(session_key)
                 if ticket is None:
-                    raise WebError(401, "authentication_required", "请先登录本地工作台。")
+                    raise WebError(401, "authentication_required", "请先登录工作台。")
                 if request.method == "POST" and not security.csrf(request, ticket):
                     raise forbidden()
+                request.state.session_key = session_key
                 request.state.ticket = ticket
             response = await call_next(request)
         except Exception as error:
@@ -239,9 +264,20 @@ async def http_error(_request, error):
 
 
 def create_app(config: WebConfig | None = None, *, services=default_services, clock=monotonic):
+    from app.web.governance_routes import governance_routes
+
     config = config or WebConfig.from_env()
     security = Security(config, clock)
+    cookie_flags = {"secure": config.reverse_proxy, "httponly": True, "samesite": "strict"}
+    session_cookie = {"key": config.session_cookie, "path": "/api/v1" if config.reverse_proxy else "/", **cookie_flags}
+    challenge_cookie = {"key": config.challenge_cookie, "path": "/api/v1/auth", **cookie_flags}
     paid = asyncio.Lock()
+    drafts: dict[str, DecisionDraft] = {}
+
+    def clear_drafts(owner):
+        for draft_id, draft in tuple(drafts.items()):
+            if draft.owner == owner:
+                drafts.pop(draft_id)
 
     async def shell(_request):
         return FileResponse(STATIC / "index.html", media_type="text/html")
@@ -251,6 +287,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def javascript(_request):
         return FileResponse(STATIC / "workbench.js", media_type="text/javascript")
+
+    async def favicon(_request):
+        return FileResponse(STATIC / "favicon.svg", media_type="image/svg+xml")
 
     async def live(_request):
         return output({"status": "ok"})
@@ -265,15 +304,17 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
     async def challenge(_request):
         key, ticket = security.challenge()
         response = output({"csrf_token": ticket.csrf})
-        response.set_cookie(CHALLENGE, key, max_age=90, path="/api/v1/auth", httponly=True, samesite="strict")
+        response.set_cookie(value=key, max_age=90, **challenge_cookie)
         return response
 
     async def login(request):
         value = await body(request, Login)
-        key, ticket = security.login(request, value.token, request.cookies.get(CHALLENGE))
+        previous = request.cookies.get(config.session_cookie)
+        key, ticket = security.login(request, value.token, request.cookies.get(config.challenge_cookie))
+        clear_drafts(previous)
         response = output({"csrf_token": ticket.csrf})
-        response.delete_cookie(CHALLENGE, path="/api/v1/auth", httponly=True, samesite="strict")
-        response.set_cookie(SESSION, key, max_age=config.session_seconds, httponly=True, samesite="strict")
+        response.delete_cookie(**challenge_cookie)
+        response.set_cookie(value=key, max_age=config.session_seconds, **session_cookie)
         return response
 
     async def session(request):
@@ -281,9 +322,11 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def logout(request):
         await body(request, Body)
-        security.logout(request.cookies.get(SESSION))
+        owner = request.state.session_key
+        security.logout(owner)
+        clear_drafts(owner)
         response = output({"signed_out": True})
-        response.delete_cookie(SESSION, httponly=True, samesite="strict")
+        response.delete_cookie(**session_cookie)
         return response
 
     async def decisions(request):
@@ -294,6 +337,17 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
     async def decision_detail(request):
         return output(await asyncio.to_thread(services.get_run, identifier(request.path_params["id"])))
 
+    async def questions(request):
+        limit = number(request, "limit", 20, 1, 50)
+        offset = number(request, "offset", 0, 0, 99_999_999)
+        return output(await asyncio.to_thread(lambda: list_questions(services.engine_factory(), limit, offset)))
+
+    async def remove_question(request):
+        await body(request, Body)
+        question_id = identifier(request.path_params["id"])
+        await asyncio.to_thread(lambda: delete_question(services.engine_factory(), question_id))
+        return output({"deleted": True})
+
     async def decide(request):
         data = await body(request, Decide)
         if not data.authorize_model or os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
@@ -303,12 +357,20 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         normalized = DecisionRequest(question=data.question, keywords=data.keywords, mode=data.mode,
                                      include_knowledge=data.include_knowledge, enable_web_search=data.enable_web_search)
         normalized.terms()
+        # Evidence collection finishes before model synthesis starts.
+        evidence_allowance = 60 if normalized.include_knowledge else 10
+        request_timeout = max(80, model_read_timeout_seconds() + evidence_allowance)
         journal = None
         operation_id = str(data.request_id) if data.request_id else None
         if data.save_run:
             if not data.authorize_save or operation_id is None:
                 raise forbidden()
             require_evolution()
+        if data.submission_id is not None:
+            await asyncio.to_thread(lambda: record_question(
+                services.engine_factory(), str(data.submission_id), safe_text(normalized.question, 2000),
+            ))
+        if data.save_run:
             journal = await asyncio.to_thread(Journal, services)
             existing = await asyncio.to_thread(journal.reserve, operation_id, "decision", normalized.model_dump(mode="json"))
             if existing:
@@ -319,7 +381,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
             async with paid:
                 security.model_call()
                 try:
-                    result = await until_disconnect(request, asyncio.wait_for(services.predict(normalized), timeout=80))
+                    result = await until_disconnect(
+                        request, asyncio.wait_for(services.predict(normalized), timeout=request_timeout),
+                    )
                 except TimeoutError:
                     raise WebError(503, "model_timeout", "模型调用超时，请先检查历史再发起新决策。") from None
         except Exception as error:
@@ -332,7 +396,35 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
             except EvolutionError:
                 await asyncio.to_thread(journal.reject, operation_id)
                 raise
+        elif data.prepare_save:
+            owner = request.state.session_key
+            ticket = security.get_session(owner)
+            if ticket is not None:
+                now = clock()
+                expires = min(now + DECISION_DRAFT_SECONDS, ticket.expires)
+                draft_id = str(uuid4())
+                response = output({**result, "draft_id": draft_id})
+                if len(drafts) >= MAX_DECISION_DRAFTS:
+                    drafts.pop(next(iter(drafts)))
+                drafts[draft_id] = DecisionDraft(owner, expires, normalized, result)
+                asyncio.get_running_loop().call_later(expires - now, drafts.pop, draft_id, None)
+                return response
         return output(result)
+
+    async def save_decision_draft(request):
+        data = await body(request, SaveDecisionDraft)
+        if not data.authorize_save:
+            raise forbidden()
+        require_evolution()
+        draft_id = identifier(request.path_params["id"])
+        draft = drafts.get(draft_id)
+        if draft is not None and draft.expires <= clock():
+            drafts.pop(draft_id)
+            draft = None
+        if draft is None or draft.owner != request.state.session_key:
+            raise WebError(404, "decision_draft_unavailable", "本次未保存结果已不可用。")
+        journal = await asyncio.to_thread(Journal, services)
+        return output(await asyncio.to_thread(journal.save_draft, draft_id, draft.request, draft.result))
 
     async def feedback(request):
         data = await body(request, Feedback)
@@ -395,7 +487,8 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
                                      for row in result["proposals"]]})
 
     async def proposal(request):
-        return output(await asyncio.to_thread(services.get_cognition_proposal, identifier(request.path_params["id"])))
+        value = await asyncio.to_thread(services.get_cognition_proposal, identifier(request.path_params["id"]))
+        return output({**value, "proposal_digest": reviewed_data_digest(value)})
 
     async def preview(request):
         return output(await asyncio.to_thread(services.preview_cognition_publication, identifier(request.path_params["id"])))
@@ -412,12 +505,15 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     routes = [Route(path, endpoint, methods=[method]) for method, path, endpoint in (
         ("GET", "/", shell), ("GET", "/static/workbench.css", css), ("GET", "/static/workbench.js", javascript),
+        ("GET", "/static/favicon.svg", favicon),
         ("GET", "/health/live", live), ("GET", "/health/ready", ready),
         ("GET", "/api/v1/auth/challenge", challenge), ("POST", "/api/v1/auth/login", login),
         ("GET", "/api/v1/auth/session", session), ("POST", "/api/v1/auth/logout", logout),
         ("GET", "/api/v1/system/status", system_status),
         ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
-        ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/feedback", feedback),
+        ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/decisions/drafts/{id}/save", save_decision_draft),
+        ("GET", "/api/v1/questions", questions), ("POST", "/api/v1/questions/{id}/delete", remove_question),
+        ("POST", "/api/v1/feedback", feedback),
         ("GET", "/api/v1/memory", memory), ("POST", "/api/v1/knowledge/search", knowledge),
         ("GET", "/api/v1/cognition/current", current), ("GET", "/api/v1/cognition/search", cognition),
         ("GET", "/api/v1/cognition/versions", versions), ("GET", "/api/v1/cognition/versions/{id}", version),
@@ -426,7 +522,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("GET", "/api/v1/evaluation/runs", evaluations), ("GET", "/api/v1/evaluation/runs/{id}/report", report),
         ("GET", "/api/v1/evaluation/compare", compare),
     )]
-    app = Starlette(debug=False, routes=routes, exception_handlers={HTTPException: http_error})
+    extra_routes, lifespan = governance_routes(services, security)
+    app = Starlette(debug=False, routes=routes + extra_routes, lifespan=lifespan,
+                    exception_handlers={HTTPException: http_error})
     app.router.redirect_slashes = False
     app.state.security = security
     app.add_middleware(Boundary)

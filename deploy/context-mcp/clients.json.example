@@ -1,0 +1,12 @@
+[
+  {
+    "client_id": "codex",
+    "token_sha256": "REPLACE_WITH_64_LOWERCASE_HEX_DIGITS",
+    "scopes": ["cognition:read"]
+  },
+  {
+    "client_id": "claude-code",
+    "token_sha256": "REPLACE_WITH_A_DIFFERENT_64_HEX_DIGEST",
+    "scopes": ["cognition:read"]
+  }
+]

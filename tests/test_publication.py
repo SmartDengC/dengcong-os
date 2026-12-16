@@ -5,17 +5,21 @@ import shutil
 import subprocess
 import sys
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
+import httpx2
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.engine import URL
 
 from app.agent.graph import decide
 from app.agent.service import Request
+from app.application import Services
 from app.cognition import cli, export
 from app.cognition.patch import apply_rule
 from app.cognition.publication import PublicationService, get_active_snapshot
@@ -24,10 +28,14 @@ from app.cognition.service import PublicationError, load_skill
 from app.cognition.store import (
     CognitionVersion, PublicationEvent, PublicationOperation, PublicationStore, reviewed_data_digest,
 )
+from app.context.http import create_http_app
+from app.context.models import ContextRequest
+from app.context.policy import ClientPolicy
 from app.evolution.graph import propose
 from app.evolution.models import CognitionProposal
 from app.evolution.service import save_decision
 from app.evolution.store import EvolutionError, EvolutionStore
+from app.knowledge.provider import KnowledgeChunk
 from app.memory.service import MemoryStore
 from app.memory.cli import import_decision
 
@@ -180,14 +188,14 @@ class DecisionModel:
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgresql"], indirect=True)
-def test_migration_publish_rollback_history_and_decision_version(backend, tmp_path, monkeypatch):
+def test_migration_publish_rollback_history_and_decision_version(backend, tmp_path, monkeypatch, confirmed_decision_file):
     url = backend if backend is not None else f"sqlite:///{tmp_path / 'legacy.sqlite'}"
     service, evolution = initialize(url, tmp_path, monkeypatch)
     old_feedback = feedback(evolution)
     source = source_skill(tmp_path.resolve(), windows=True)
     # Records from the old application remain byte-for-byte identical across migration.
     before = evolution.get_feedback(old_feedback["id"])
-    decision = import_decision(MemoryStore(evolution.engine), Path("docs/decision-0001.yaml"))
+    decision = import_decision(MemoryStore(evolution.engine), confirmed_decision_file)
     legacy = load_skill(source)
     run_id_before = evolution.save_run(mode="twin", inputs={}, judgment={}, sources={},
                                        cognition_hash=legacy.content_sha256, cognition_git_commit=legacy.git_commit)
@@ -433,6 +441,96 @@ def test_compare_and_swap_conflict_and_inconsistent_projection_fail_closed(works
     assert service.doctor()["status"] == "recovery_required"
 
 
+@pytest.mark.parametrize("backend", ["sqlite", "postgresql"], indirect=True)
+def test_gateway_pins_formal_snapshot_and_returns_authorized_sources_during_recovery(backend, tmp_path, monkeypatch):
+    service, evolution = initialize(backend or f"sqlite:///{tmp_path / 'gateway.sqlite'}", tmp_path, monkeypatch)
+    service.store.migrate()
+    initial = bootstrap(service, source_skill(tmp_path.resolve()))
+    plan = service.preview(candidate(evolution, initial)["proposal_id"])
+    pending = candidate(evolution, initial, approve=False)
+    memory = MemoryStore(evolution.engine)
+    memory.add(kind="experience", title="RAG", body="RAG historical evidence", source="fixture",
+               occurred_on=date(2026, 12, 9))
+
+    class Knowledge:
+        async def search(self, query, top_k):
+            # Change the real managed version after this query has pinned its snapshot.
+            if service.repo.head() == initial.commit:
+                await asyncio.to_thread(service.execute, plan, REASON)
+            return [KnowledgeChunk(text="RAG reference", source_id="doc", chunk_id="chunk")]
+
+    def fail():
+        pytest.fail("Context must not initialize a model or query an unauthorized source")
+
+    gateway = Services(publication_factory=lambda: service, engine_factory=lambda: evolution.engine,
+                       knowledge_factory=Knowledge, model_factory=fail)
+    principal = ClientPolicy("agent", frozenset({"cognition:read", "memory:read", "knowledge:read"}))
+    request = ContextRequest(task="RAG", keywords=["RAG", "rag", "效率原则"], include_memory=True, include_knowledge=True)
+    previous = asyncio.run(gateway.get_personal_context(request, principal))
+    assert previous["version"]["git_commit"] == initial.commit
+    assert previous["version"]["content_sha256"] == digest(initial.raw)
+    assert len(previous["sources"]["cognition"]["items"]) == 1
+    assert RULE not in previous["sources"]["cognition"]["items"][0]["text"]
+    assert [item["text"] for item in previous["sources"]["memory"]["items"]] == ["RAG historical evidence"]
+    assert pending["proposal_id"] not in json.dumps(previous)
+
+    current = service.current()
+    latest = asyncio.run(gateway.get_personal_context(ContextRequest(task="RAG"), principal))
+    assert latest["version"]["git_commit"] == current.commit != initial.commit
+    assert RULE in latest["sources"]["cognition"]["items"][0]["text"]
+    assert latest["sources"]["memory"]["status"] == latest["sources"]["knowledge"]["status"] == "skipped"
+    no_matches = asyncio.run(gateway.get_personal_context(ContextRequest(task="xyzzy"), principal))
+    assert no_matches["sources"]["cognition"]["status"] == "empty"
+    assert no_matches["version"] == latest["version"]
+
+    denied_gateway = Services(publication_factory=lambda: service, engine_factory=fail, knowledge_factory=fail,
+                              model_factory=fail)
+    denied = asyncio.run(denied_gateway.get_personal_context(request, ClientPolicy("readonly")))
+    assert denied["sources"]["memory"] == denied["sources"]["knowledge"] == {"status": "unauthorized", "items": []}
+    assert denied["version"] == latest["version"]
+
+    tokens = ("m" * 43, "n" * 43)
+    credential_file = tmp_path / "clients.json"
+    credential_file.write_text(json.dumps([
+        {"client_id": name, "token_sha256": sha256(token.encode()).hexdigest(), "scopes": scopes}
+        for name, token, scopes in zip(("agent-one", "agent-two"), tokens,
+                                       (["cognition:read", "memory:read"], ["cognition:read"]), strict=True)
+    ]))
+    endpoint = "https://context.example.test/mcp"
+    remote = create_http_app(endpoint, credential_file, gateway)
+
+    async def read_version(token):
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=remote),
+                                     headers={"Authorization": f"Bearer {token}"}) as client:
+            async with streamable_http_client(endpoint, http_client=client) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    response = await session.call_tool("get_cognition_version")
+                    assert not response.is_error
+                    context = await session.call_tool("get_personal_context", {"task": "RAG", "include_memory": True})
+                    assert not context.is_error
+                    assert context.structured_content["version"] == response.structured_content["version"]
+                    assert RULE in context.structured_content["sources"]["cognition"]["items"][0]["text"]
+                    return context.structured_content["version"], context.structured_content["sources"]["memory"]["status"]
+
+    async def compare_agents():
+        async with asyncio.timeout(12), remote.app.router.lifespan_context(remote.app):
+            return await asyncio.gather(*(read_version(token) for token in tokens))
+
+    assert asyncio.run(compare_agents()) == [(latest["version"], "ok"), (latest["version"], "unauthorized")]
+
+    with service.store.tx() as session:
+        session.get(CognitionVersion, str(current.manifest.version_id)).content_sha256 = "b" * 64
+    degraded = asyncio.run(gateway.get_personal_context(request, principal))
+    assert degraded["version"] is None
+    assert degraded["sources"]["cognition"] == {"status": "recovery_required", "items": []}
+    assert degraded["sources"]["memory"]["status"] == degraded["sources"]["knowledge"]["status"] == "ok"
+    with service.store.tx() as session:
+        assert len(session.scalars(select(CognitionVersion)).all()) == 2
+        assert len(session.scalars(select(PublicationEvent)).all()) == 2
+        assert session.get(CognitionProposal, pending["proposal_id"]).status == "pending_review"
+
+
 def test_replacement_and_rollback_restore_the_correct_effective_rule(workspace):
     service, evolution, source = workspace
     initial = bootstrap(service, source)
@@ -566,3 +664,29 @@ def test_publication_requires_real_confirmation_on_cli(workspace, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: next(responses))
     assert cli.main(["publish", pid]) == 1
     assert service.current().commit == initial.commit
+
+
+def test_publish_added_rule_preserves_later_rule_references(workspace):
+    service, evolution, source = workspace
+    initial = bootstrap(service, source)
+    older_id = candidate(evolution, initial, data={
+        **CANDIDATE, "target_heading": "公开原则", "old_rule": "以清晰的步骤验证结论。",
+    })["proposal_id"]
+    service.execute(service.preview(older_id), REASON)
+    before = service.current()
+    [existing] = before.manifest.active_rule_refs
+    new_rule = "研究 RAG 时记录检索失败的样例。"
+    addition = {**CANDIDATE, "proposal_type": "add", "old_rule": None, "proposed_rule": new_rule}
+    added_id = candidate(evolution, before, data=addition)["proposal_id"]
+    plan = service.preview(added_id)
+    assert service.current().commit == before.commit
+    service.execute(plan, REASON)
+    after = service.current()
+    [added, shifted] = after.manifest.active_rule_refs
+    assert added.proposal_id == added_id
+    assert after.raw[added.start:added.end] == new_rule.encode()
+    assert shifted.start > existing.start and shifted.rule_id == existing.rule_id
+    assert after.raw[shifted.start:shifted.end] == before.raw[existing.start:existing.end]
+    assert after.raw.index(new_rule.encode()) < after.raw.index("## 公开原则".encode())
+    with pytest.raises(PublicationError, match="already exists"):
+        apply_rule(after, proposal_id=str(uuid4()), candidate=addition)
