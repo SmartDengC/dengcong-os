@@ -58,6 +58,7 @@ class Decide(Body):
         default_factory=list, max_length=8,
     )
     include_knowledge: bool = True
+    enable_web_search: bool = False
     authorize_model: bool = False
     save_run: bool = False
     authorize_save: bool = False
@@ -300,7 +301,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         check_text(data.question)
         check_text(data.keywords)
         normalized = DecisionRequest(question=data.question, keywords=data.keywords, mode=data.mode,
-                                     include_knowledge=data.include_knowledge)
+                                     include_knowledge=data.include_knowledge, enable_web_search=data.enable_web_search)
         normalized.terms()
         journal = None
         operation_id = str(data.request_id) if data.request_id else None

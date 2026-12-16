@@ -5,7 +5,7 @@ const state = {csrf: null, epoch: 0, run: null, proposal: null, next: null, abor
 const labels = {ok: "正常", unavailable: "不可用", degraded: "部分可用", not_tested: "未探测",
   not_configured: "未配置", recovery_required: "需恢复", skipped: "已跳过", empty: "无匹配",
   pending_review: "待审核", approved_pending_publication: "待发布", published: "曾发布", rejected: "已拒绝", stale: "已过期"};
-const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识"};
+const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识", web_search: "联网搜索"};
 const checkNames = {database: "数据库", core_schema: "核心数据表", publication_schema: "发布账本",
   evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "SuperMew"};
 const mode = (id) => id === "twin" ? "数字分身" : "辅助决策";
@@ -368,8 +368,8 @@ bindForm("decision-form", async (form) => {
   const save = checked(form, "save");
   const payload = {question: formValue(form, "question"), mode: formValue(form, "mode"),
     keywords: formValue(form, "keywords").split(/[,，]/u).map((item) => item.trim()).filter(Boolean),
-    include_knowledge: checked(form, "include_knowledge"), save_run: save,
-    authorize_save: save, authorize_model: checked(form, "consent")};
+    include_knowledge: checked(form, "include_knowledge"), enable_web_search: checked(form, "enable_web_search"),
+    save_run: save, authorize_save: save, authorize_model: checked(form, "consent")};
   if (save) payload.request_id = revisionKey(form, payload);
   state.abort = new AbortController();
   byId("cancel-decision").hidden = false;
