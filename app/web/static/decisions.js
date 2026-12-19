@@ -6,7 +6,7 @@ export function createDecisions(navigate) {
   const state = {run: null, next: null, abort: null};
   const QUESTION_PAGE_SIZE = 20;
   let questionHistoryLoad;
-  const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识"};
+  const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识", web_search: "联网搜索"};
   function renderHistoryList(target, runs) {
     resultList(target, runs, (parent, run) => {
       rowButton(parent, mode(run.mode), time(run.created_at) + " · " + short(run.cognition_git_commit || run.run_id), () => {
@@ -239,7 +239,8 @@ export function createDecisions(navigate) {
     const save = checked(form, "save");
     const payload = {question: formValue(form, "question"), mode: formValue(form, "mode"),
       keywords: formValue(form, "keywords").split(/[,，]/u).map((item) => item.trim()).filter(Boolean),
-      include_knowledge: checked(form, "include_knowledge"), save_run: save, prepare_save: !save,
+      include_knowledge: checked(form, "include_knowledge"), enable_web_search: checked(form, "enable_web_search"),
+      save_run: save, prepare_save: !save,
       authorize_save: save, authorize_model: checked(form, "consent")};
     if (save) payload.request_id = revisionKey(form, payload);
     payload.submission_id = crypto.randomUUID();

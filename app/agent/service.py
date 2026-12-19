@@ -29,6 +29,7 @@ class Request(BaseModel):
     mode: Mode
     keywords: list[str] = Field(default_factory=list, max_length=8)
     include_knowledge: bool = True
+    enable_web_search: bool = False
 
     def terms(self) -> list[str]:
         if any(not t.strip() or len(t.strip()) > 250 for t in self.keywords):
@@ -113,6 +114,54 @@ async def knowledge(request: Request, *, provider_factory: Callable[[], Knowledg
         return SourceResult(status='skipped')
     chunks = await provider_factory().search(request.question, 5)
     return _result([_item(f'K{i+1}', 'knowledge', c.text, c.model_dump(exclude={'text'})) for i,c in enumerate(chunks)])
+
+
+async def web_search(request: Request, model: Model) -> SourceResult:
+    """Use model's built-in web search capability to search the internet."""
+    if not request.enable_web_search:
+        return SourceResult(status='skipped')
+    try:
+        search_prompt = """You have access to web search. Please search the internet for the following query and return the most relevant and recent information.
+
+Search query: {question}
+
+Return the search results as a JSON array of objects, each containing:
+- title: The title of the search result
+- url: The URL of the source
+- snippet: A brief summary of the content
+- date: The publication date if available
+
+Focus on recent and authoritative sources. Return at most 5 results.
+
+Respond with JSON only, in this format:
+{{"results": [{{"title": "...", "url": "...", "snippet": "...", "date": "..."}}, ...]}}"""
+        search_prompt = search_prompt.format(question=request.question)
+        raw = await model.generate(search_prompt, '')
+        import json as _json
+        import re as _re
+        cleaned = _re.sub(r'^\s*```(?:json)?\s*', '', raw.strip())
+        cleaned = _re.sub(r'\s*```\s*$', '', cleaned).strip()
+        try:
+            result = _json.loads(cleaned)
+            if 'results' not in result or not isinstance(result['results'], list):
+                raise ValueError('Invalid search result format')
+            items = []
+            for i, item in enumerate(result['results'][:5], start=1):
+                if not isinstance(item, dict) or 'title' not in item or 'url' not in item:
+                    continue
+                text = f"{item.get('title', '')}: {item.get('snippet', '')}"
+                source = {
+                    'url': item.get('url', ''),
+                    'title': item.get('title', ''),
+                    'date': item.get('date', ''),
+                    'source_type': 'web_search'
+                }
+                items.append(_item(f'W{i}', 'web_search', text, source))
+            return _result(items, {'status': 'ok'})
+        except (_json.JSONDecodeError, ValueError, KeyError, TypeError):
+            return SourceResult(status='unavailable', items=[], version={'error': 'Invalid search result format'})
+    except Exception:
+        return SourceResult(status='unavailable', items=[], version={'error': 'Web search unavailable'})
 
 
 class ChatModel:
