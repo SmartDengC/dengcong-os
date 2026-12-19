@@ -2,10 +2,33 @@ import {api, bindForm, latest, revisionKey, sessionGuard} from "./api.js";
 import {byId, checked, clear, detail, element, formValue, message, meta, mode, pill, resultList,
         row, rowButton, short, status, time} from "./ui.js";
 
+function splitListLine(line) {
+  const marker = /(`+)[^`]*\1|(^|[\s：:。；;！？!?])(?:[（(]([1-9]\d?)[)）]|([1-9]\d?)(?:[、．)]|\.(?=\s))|第([一二三四五六七八九十]|[1-9]\d?)点[、：:.．]?|(•))/g;
+  const points = [];
+  for (const match of line.matchAll(marker)) {
+    const [token, code, boundary, parenthesized, numbered, ordinal, bullet] = match;
+    if (code) continue;
+    const number = parenthesized || numbered || ordinal;
+    const chineseNumber = "一二三四五六七八九十".indexOf(number);
+    points.push({start: match.index + boundary.length, end: match.index + token.length,
+      number: bullet ? null : chineseNumber >= 0 ? chineseNumber + 1 : Number(number)});
+  }
+  if (!points.length) return [line];
+  const lead = line.slice(0, points[0].start).trimEnd();
+  // Require a sequence for inline markers so an isolated "(1)" remains prose.
+  if (lead.trim() && points.length < 2) return [line];
+  if (!points.every((point, i) => i === 0 || (point.number === null
+    ? points[i - 1].number === null : points[i - 1].number !== null && point.number === points[i - 1].number + 1))) {
+    return [line];
+  }
+  const items = points.map((point, i) => line.slice(point.end, points[i + 1]?.start).trim());
+  if (items.some(item => !item)) return [line];
+  return [...(lead.trim() ? [lead] : []),
+    ...items.map((item, i) => `${points[i].number === null ? "-" : points[i].number + "."} ${item}`)];
+}
+
 export function createDecisions(navigate) {
   const state = {run: null, next: null, abort: null};
-  const QUESTION_PAGE_SIZE = 20;
-  let questionHistoryLoad;
   const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识", web_search: "联网搜索"};
   function webSearchNote(source) {
     if (source.status === "empty") return "没有找到相关网页。";
@@ -40,10 +63,17 @@ export function createDecisions(navigate) {
   }
   function conclusion(value) {
     const container = element("div", null, "conclusion");
-    const lines = value.split(/\r?\n/);
     const heading = /^\s*(#{1,6})\s+(.+)$/;
     const listItem = /^\s*([-+*]|\d+[.)])\s+(.+)$/;
     const fence = /^\s*```/;
+    let inCode = false;
+    const lines = value.split(/\r?\n/).flatMap(line => {
+      if (fence.test(line)) {
+        inCode = !inCode;
+        return [line];
+      }
+      return inCode || heading.test(line) || line.includes("|") ? [line] : splitListLine(line);
+    });
     const cells = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/)
       .map((cell) => cell.trim().replace(/\\\|/g, "|"));
     function inline(tag, text) {
@@ -130,7 +160,16 @@ export function createDecisions(navigate) {
       ["运行 ID", data.run_id], ["使用版本", data.sources.cognition?.version?.version_id],
       ["认知哈希", data.sources.cognition?.version?.content_sha256 || data.cognition_hash]]);
     for (const [key, name] of [["rationale", "理由"], ["alternatives", "备选方案"], ["risks", "风险"], ["uncertainties", "不确定性"]]) {
-      if (analysis[key]?.length) detail(target, name, analysis[key].join("\n"));
+      if (!analysis[key]?.length) continue;
+      const section = element("details", null, "detail");
+      const list = element("ul", null, "decision-points");
+      for (const point of analysis[key]) {
+        const item = element("li");
+        item.append(conclusion(point));
+        list.append(item);
+      }
+      section.append(element("summary", name), list);
+      target.append(section);
     }
     target.append(element("h3", "证据来源"));
     for (const [key, source] of Object.entries(data.sources)) {
@@ -215,56 +254,6 @@ export function createDecisions(navigate) {
     });
   }
 
-  async function loadQuestionHistory(offset = 0) {
-    questionHistoryLoad?.abort();
-    const load = new AbortController();
-    questionHistoryLoad = load;
-    const target = byId("question-history-list");
-    const prev = byId("question-history-prev"), next = byId("question-history-next");
-    prev.hidden = next.hidden = true;
-    message(target, "正在读取提问记录…");
-    try {
-      const data = await api("/questions?limit=" + QUESTION_PAGE_SIZE + "&offset=" + offset, undefined, load.signal);
-      if (load.signal.aborted) return;
-      const previousOffset = Math.max(0, offset - QUESTION_PAGE_SIZE);
-      resultList(target, data.questions, (parent, item) => {
-        const entry = element("article", null, "row");
-        const remove = element("button", "删除", "subtle");
-        remove.type = "button";
-        remove.addEventListener("click", async () => {
-          if (!window.confirm("删除这条提问记录？")) return;
-          const current = sessionGuard();
-          remove.disabled = true;
-          try {
-            await api("/questions/" + item.id + "/delete", {});
-            if (!current() || load.signal.aborted) return;
-            status("question-history-status", "提问记录已删除。", "success");
-            await loadQuestionHistory(data.questions.length === 1 ? previousOffset : offset);
-          } catch (error) {
-            if (current()) status("question-history-status", error.message, "error");
-            remove.disabled = false;
-          }
-        });
-        const content = element("div");
-        content.append(element("small", time(item.created_at)), element("p", item.question, "text-block"));
-        entry.append(content, remove);
-        parent.append(entry);
-      }, "暂无提问记录。");
-      prev.hidden = offset === 0;
-      next.hidden = data.next_offset === null;
-      prev.onclick = () => loadQuestionHistory(previousOffset);
-      next.onclick = () => loadQuestionHistory(data.next_offset);
-    } catch (error) {
-      if (!load.signal.aborted) message(target, error.message, true);
-    }
-  }
-
-  byId("question-history").addEventListener("toggle", () => {
-    if (byId("question-history").open) {
-      status("question-history-status", "");
-      loadQuestionHistory();
-    }
-  });
   bindForm("decision-form", async (form, current) => {
     const save = checked(form, "save");
     const payload = {question: formValue(form, "question"), mode: formValue(form, "mode"),
@@ -285,7 +274,6 @@ export function createDecisions(navigate) {
     } finally {
       if (current()) {
         state.abort = null; byId("cancel-decision").hidden = true;
-        if (byId("question-history").open) loadQuestionHistory();
       }
     }
   }, (error) => status("decision-status", error.name === "AbortError" ? "已停止等待。可在提问记录中核对提交情况。" : error.message, "error"));
@@ -309,10 +297,6 @@ export function createDecisions(navigate) {
     state.abort?.abort();
     state.abort = null;
     state.run = state.next = null;
-    questionHistoryLoad?.abort();
-    byId("question-history").open = false;
-    clear(byId("question-history-list"));
-    status("question-history-status", "");
     status("decision-status", "");
     status("feedback-status", "");
     byId("cancel-decision").hidden = true;

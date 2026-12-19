@@ -32,7 +32,7 @@ from app.evolution.service import _redact, require_evolution, safe_text
 from app.evolution.store import EvolutionError
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.ops.health import status
-from app.web.operations import Journal, delete_question, list_questions, record_question
+from app.web.operations import Journal, delete_question, list_questions, record_question, update_question
 from app.web.security import Security, WebConfig, WebError, forbidden
 
 SC = StringConstraints
@@ -84,6 +84,10 @@ class Decide(Body):
 
 class SaveDecisionDraft(Body):
     authorize_save: bool = False
+
+
+class EditQuestion(Body):
+    question: Text
 
 
 class Feedback(Body):
@@ -239,7 +243,7 @@ STATIC_FILES = {
     "/static/workbench.css": ("workbench.css", "text/css"),
     "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
     **{f"/static/{name}.js": (f"{name}.js", "text/javascript") for name in (
-        "workbench", "workspace", "api", "ui", "decisions", "governance", "evaluation",
+        "workbench", "workspace", "api", "ui", "decisions", "governance", "evaluation", "read-aloud", "questions",
     )},
 }
 PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
@@ -353,9 +357,17 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         return output(await asyncio.to_thread(services.get_run, identifier(request.path_params["id"])))
 
     async def questions(request):
-        limit = number(request, "limit", 20, 1, 50)
+        limit = number(request, "limit", 20, 1, 100)
         offset = number(request, "offset", 0, 0, 99_999_999)
-        return output(await asyncio.to_thread(lambda: list_questions(services.engine_factory(), limit, offset)))
+        query = parameter(request, "q", required=False)
+        return output(await asyncio.to_thread(lambda: list_questions(services.engine_factory(), limit, offset, query)))
+
+    async def edit_question(request):
+        data = await body(request, EditQuestion)
+        check_text(data.question)
+        question_id = identifier(request.path_params["id"])
+        await asyncio.to_thread(lambda: update_question(services.engine_factory(), question_id, data.question))
+        return output({"updated": True})
 
     async def remove_question(request):
         await body(request, Body)
@@ -526,7 +538,8 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("GET", "/api/v1/system/status", system_status),
         ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
         ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/decisions/drafts/{id}/save", save_decision_draft),
-        ("GET", "/api/v1/questions", questions), ("POST", "/api/v1/questions/{id}/delete", remove_question),
+        ("GET", "/api/v1/questions", questions), ("POST", "/api/v1/questions/{id}/edit", edit_question),
+        ("POST", "/api/v1/questions/{id}/delete", remove_question),
         ("POST", "/api/v1/feedback", feedback),
         ("GET", "/api/v1/memory", memory), ("POST", "/api/v1/knowledge/search", knowledge),
         ("GET", "/api/v1/cognition/current", current), ("GET", "/api/v1/cognition/search", cognition),

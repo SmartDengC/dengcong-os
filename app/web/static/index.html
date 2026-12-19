@@ -25,6 +25,10 @@
 </section>
 
 <div id="workspace" class="workspace" hidden>
+  <div id="read-aloud" class="read-aloud" hidden>
+    <button id="read-aloud-toggle" class="primary" type="button" aria-describedby="read-aloud-status">朗读选中文字</button>
+    <p id="read-aloud-status" class="status" role="status"></p>
+  </div>
   <div id="nav-overlay" class="overlay" hidden></div>
   <aside class="sidebar" id="navigation">
     <div class="brand"><span class="mark" aria-hidden="true">DC</span><span>DengCong OS<small>个人认知系统</small></span></div>
@@ -32,6 +36,7 @@
       <span class="nav-label">工作区</span>
       <button data-view="overview" aria-current="page"><span aria-hidden="true">◈</span>概览</button>
       <button data-view="decision"><span aria-hidden="true">⌁</span>双模式决策</button>
+      <button data-view="questions"><span aria-hidden="true">?</span>提问记录</button>
       <button data-view="history"><span aria-hidden="true">≡</span>决策历史</button>
       <button data-view="feedback"><span aria-hidden="true">☷</span>反馈管理</button>
       <span class="nav-label">认知与证据</span>
@@ -84,21 +89,34 @@
             <label class="check"><input name="enable_web_search" type="checkbox">联网搜索<small>通过 DeepSeek 官方 Search API 检索公开网页</small></label>
             <label class="check"><input name="save" type="checkbox">保存结果与证据快照</label>
             <label class="check consent"><input name="consent" type="checkbox" required>允许将本次问题及所选证据发送给已配置模型</label>
-            <div class="actions"><button class="primary" type="submit">运行决策</button><button id="cancel-decision" class="subtle" type="button" hidden>停止等待</button></div>
+            <div class="actions"><button class="primary" type="submit">运行决策</button><button id="cancel-decision" class="subtle" type="button" hidden>停止等待</button><button data-view="questions" class="subtle" type="button">提问记录</button></div>
             <p id="decision-status" class="status" role="status"></p>
-            <details id="question-history" class="detail">
-              <summary>提问记录</summary>
-              <p>有效提问会自动保存，可逐条删除。</p>
-              <p id="question-history-status" class="status" role="status"></p>
-              <div id="question-history-list" class="list"></div>
-              <div class="actions">
-                <button id="question-history-prev" class="subtle" type="button" hidden>上一页</button>
-                <button id="question-history-next" class="subtle" type="button" hidden>下一页</button>
-              </div>
-            </details>
           </form>
           <section class="panel"><div class="section-head"><h2>结果与证据</h2></div><div id="decision-result" class="empty">就绪。提交问题后在这里查看结论。</div></section>
         </div>
+      </section>
+
+      <section id="view-questions" data-page hidden>
+        <div class="page-heading"><h1>提问记录</h1></div>
+        <section class="panel">
+          <form id="question-history-search" class="question-search">
+            <label>关键词<input name="q" type="search" maxlength="250" placeholder="搜索问题正文"></label>
+            <label>每页<select name="limit">
+              <option value="10">10 条</option>
+              <option value="20" selected>20 条</option>
+              <option value="50">50 条</option>
+              <option value="100">100 条</option>
+            </select></label>
+            <button class="primary" type="submit">搜索</button>
+          </form>
+          <p id="question-history-status" class="status" role="status"></p>
+          <div id="question-history-list" class="list"></div>
+          <div class="actions">
+            <button id="question-history-prev" class="subtle" type="button" hidden>上一页</button>
+            <span id="question-history-page" class="metadata" hidden></span>
+            <button id="question-history-next" class="subtle" type="button" hidden>下一页</button>
+          </div>
+        </section>
       </section>
 
       <section id="view-history" data-page hidden>

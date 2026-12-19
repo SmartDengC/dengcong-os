@@ -8,12 +8,54 @@ async function test(browser) {
   const root = process.argv[2] || path.resolve(__dirname, "../app/web/static");
   const page = await browser.newPage();
   page.setDefaultTimeout(4000);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {value: {
+      writeText: async text => { window.testClipboard = text; },
+    }});
+    const speech = {spoken: [], current: null, cancels: 0, localVoice: true};
+    window.testSpeech = speech;
+    Object.defineProperty(window, "speechSynthesis", {value: {
+      getVoices: () => [
+        {lang: "zh-CN", localService: false, default: true},
+        ...(speech.localVoice ? [{lang: "zh-CN", localService: true}] : []),
+      ],
+      speak: utterance => {
+        speech.current = utterance;
+        speech.spoken.push({text: utterance.text, local: utterance.voice.localService});
+      },
+      cancel: () => { speech.cancels++; },
+    }});
+    window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const old = Promise.withResolvers(), verify = Promise.withResolvers();
   let checks = 0, writes = 0;
   const status = "approved_pending_publication";
   const phrase = "发布待生效版本 v2";
+  let records = Array.from({length: 21}, (_, i) => ({
+    id: "question-" + i, question: i === 20 ? "可复用问题\n第二行" : "历史问题 " + i,
+    created_at: "2026-12-19T00:00:00Z",
+  }));
+  const decision = {
+    mode: "assistant",
+    judgment: {
+      conclusion: [
+        "模拟结论。按优先级做：（1）建立评测台账（W1）。 (2)先做只读试点。 (3)沉淀工具链。",
+        "",
+        "复盘安排：第一点、核对数据。第二点、更新记录。",
+        "",
+        "版本 1.2，见附注 (1)。保留 `(1) code (2) code`。",
+        "",
+        "```text",
+        "(1) code (2) code",
+        "```",
+      ].join("\n"),
+      rationale: ["第一条理由", "第二条理由"],
+      alternatives: ["第一点、方案甲。第二点、方案乙。"],
+    },
+    sources: {},
+  };
   await page.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -28,8 +70,23 @@ async function test(browser) {
       case "/auth/challenge": case "/auth/login": return reply({csrf_token: "mock"});
       case "/auth/logout": return reply({});
       case "/system/status": return reply({ready: true, checks: {}, capabilities: {}});
-      case "/decisions": return reply(request.method() === "GET" ? {runs: [], next_offset: null}
-        : {mode: "assistant", judgment: {conclusion: "模拟结论"}, sources: {}});
+      case "/decisions": return reply(request.method() === "GET"
+        ? {runs: [{run_id: "run", mode: "twin"}], next_offset: null} : decision);
+      case "/decisions/run": return reply({...decision, mode: "twin", run_id: "run"});
+      case "/questions": {
+        const q = url.searchParams.get("q") || "";
+        const limit = Number(url.searchParams.get("limit"));
+        const offset = Number(url.searchParams.get("offset"));
+        const matches = records.filter(item => item.question.includes(q));
+        return reply({questions: matches.slice(offset, offset + limit),
+          next_offset: matches.length > offset + limit ? offset + limit : null});
+      }
+      case "/questions/question-20/edit":
+        records.find(item => item.id === "question-20").question = request.postDataJSON().question;
+        return reply({updated: true});
+      case "/questions/question-20/delete":
+        records = records.filter(item => item.id !== "question-20");
+        return reply({deleted: true});
       case "/evaluation/runs": return reply({runs: [{run_id: "ev", purpose: "模拟评估", status: "ok"}]});
       case "/evaluation/runs/ev/report": return reply({purpose: "模拟评估",
         primary: {exact_accuracy: {value: 0.8, numerator: 4, denominator: 5}}});
@@ -65,7 +122,10 @@ async function test(browser) {
     await form.locator("[name=credential]").fill("mock");
     await form.evaluate(node => { node.requestSubmit(); node.requestSubmit(); });
   }
+  const sessionCheck = page.waitForEvent("requestfinished", request => request.url().endsWith("/auth/session"));
   await page.goto("http://127.0.0.1:8765/");
+  await sessionCheck;
+  await page.waitForFunction(() => !document.querySelector("#login-form button").disabled);
   await page.fill("#token", "mock");
   await page.click("#login-form button");
   await contains("#summary-evaluation", "80.0%");
@@ -74,6 +134,69 @@ async function test(browser) {
   await page.check("#decision-form [name=consent]");
   await page.click("#decision-form button.primary");
   await contains("#decision-result", "模拟结论");
+  async function checkDecisionPoints(selector) {
+    const result = page.locator(selector);
+    assert.deepEqual(await result.locator(".conclusion > ol > li").allTextContents(),
+      ["建立评测台账（W1）。", "先做只读试点。", "沉淀工具链。", "核对数据。", "更新记录。", "方案甲。", "方案乙。"]);
+    assert.deepEqual(await result.locator(".decision-points > li > .conclusion > p").allTextContents(),
+      ["第一条理由", "第二条理由"]);
+    assert.equal(await result.locator(".conclusion > pre").textContent(), "(1) code (2) code");
+    await contains(selector + " .conclusion > p", "版本 1.2，见附注 (1)。");
+  }
+  await checkDecisionPoints("#decision-result");
+  const readButton = page.locator("#read-aloud-toggle");
+  await readButton.waitFor({state: "hidden"});
+  await page.locator("#decision-result .conclusion > ol > li").first().evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await readButton.click();
+  assert.deepEqual(await page.evaluate(() => window.testSpeech.spoken),
+    [{text: "建立评测台账（W1）。", local: true}]);
+  await contains("#read-aloud-toggle", "停止朗读");
+  await readButton.click();
+  assert.equal(await page.evaluate(() => window.testSpeech.cancels), 1);
+  await page.evaluate(() => { window.testSpeech.localVoice = false; });
+  await readButton.click();
+  await contains("#read-aloud-status", "没有找到匹配的本地语音");
+  assert.equal(await page.evaluate(() => window.testSpeech.spoken.length), 1);
+  await page.evaluate(() => { window.testSpeech.localVoice = true; });
+  await readButton.click();
+  await nav("history");
+  await readButton.waitFor({state: "hidden"});
+  assert.equal(await page.evaluate(() => window.testSpeech.cancels), 2);
+  await page.click("#history-list button");
+  await contains("#history-detail", "模拟结论");
+  await checkDecisionPoints("#history-detail");
+  await nav("questions");
+  const questions = page.locator("#question-history-list article");
+  const search = page.locator("#question-history-search");
+  await contains("#question-history-page", "第 1 页");
+  assert.equal(await questions.count(), 20);
+  assert.deepEqual(await search.locator("option").evaluateAll(items => items.map(item => item.value)),
+    ["10", "20", "50", "100"]);
+  await page.click("#question-history-next");
+  await contains("#question-history-page", "第 2 页");
+  await search.locator("select").selectOption("10");
+  await contains("#question-history-page", "第 1 页");
+  assert.equal(await questions.count(), 10);
+  await search.locator("[name=q]").fill("可复用");
+  await search.getByRole("button", {name: "搜索"}).click();
+  await contains("#question-history-list article", "可复用问题");
+  assert.equal(await questions.count(), 1);
+  await questions.first().getByRole("button", {name: "复制"}).click();
+  await contains("#question-history-status", "已复制");
+  assert.equal(await page.evaluate(() => window.testClipboard), "可复用问题\n第二行");
+  await questions.first().getByRole("button", {name: "编辑", exact: true}).click();
+  await questions.first().locator("textarea").fill("可复用问题（已修改）");
+  await questions.first().getByRole("button", {name: "保存修改"}).click();
+  await contains("#question-history-list article", "已修改");
+  page.once("dialog", dialog => dialog.accept());
+  await questions.first().getByRole("button", {name: "删除"}).click();
+  await contains("#question-history-list", "没有匹配的提问记录");
   await nav("evolution");
   const proposals = page.locator("#proposal-list button");
   const pending = page.waitForRequest("**/proposals/a");

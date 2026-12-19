@@ -334,6 +334,7 @@ def test_proxy_authentication_and_cookie_lifecycle(proxy_web):
     client, _, model, now = proxy_web
     assert client.get("/").status_code == 200
     for path in ("workbench.js", "workspace.js", "api.js", "ui.js", "decisions.js", "governance.js", "evaluation.js",
+                 "read-aloud.js", "questions.js",
                  "workbench.css", "favicon.svg"):
         asset = client.get(f"/static/{path}")
         assert asset.status_code == 200
@@ -609,8 +610,18 @@ def test_question_history_authentication_pagination_and_independent_delete(web):
         assert first.json()["next_offset"] == 1
         second = reopened.get("/api/v1/questions?limit=1&offset=1").json()
         assert second["questions"][0]["question"] == saved["question"] and second["next_offset"] is None
+        edit_path = f"/api/v1/questions/{question_id}/edit"
+        updated = {"question": "修改后的 Search_100% 问题"}
+        assert reopened.post(edit_path, json=updated, headers={"Origin": ORIGIN}).status_code == 403
+        assert reopened.post(edit_path, json={"question": " "}, headers=fresh_headers).status_code == 400
+        assert reopened.post(edit_path, json=updated, headers=fresh_headers).json() == {"updated": True}
+        matches = reopened.get("/api/v1/questions", params={"q": "search_100%", "limit": 100}).json()
+        assert [item["question"] for item in matches["questions"]] == [updated["question"]]
+        assert reopened.get("/api/v1/questions", params={"q": "Search_%"}).json()["questions"] == []
+        assert reopened.get("/api/v1/questions?limit=101").status_code == 400
         assert reopened.post(delete_path, json={}, headers={"Origin": ORIGIN}).status_code == 403
         assert reopened.post(delete_path, json={}, headers=fresh_headers).json() == {"deleted": True}
+        assert reopened.post(edit_path, json=updated, headers=fresh_headers).status_code == 404
         assert reopened.post("/api/v1/decisions", json=saved, headers=fresh_headers).status_code == 409
         assert [item["id"] for item in reopened.get("/api/v1/questions").json()["questions"]] == [draft["submission_id"]]
         run_id = run.json()["run_id"]

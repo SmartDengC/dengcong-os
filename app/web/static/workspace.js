@@ -4,7 +4,11 @@ import {byId, clear, detail, element, formValue, labels, message, meta, pill, re
 import {createDecisions} from "./decisions.js";
 import {createGovernance} from "./governance.js";
 import {evaluations, formatRate} from "./evaluation.js";
+import {createReadAloud} from "./read-aloud.js";
+import {createQuestions} from "./questions.js";
 
+const readAloud = createReadAloud();
+const questions = createQuestions();
 const decisions = createDecisions(navigate);
 const governance = createGovernance(navigate);
 const {history, renderHistoryList} = decisions;
@@ -13,6 +17,8 @@ const checkNames = {database: "数据库", core_schema: "核心数据表", publi
   evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "SuperMew"};
 onExpired(resetSession);
 function resetSession(note = "") {
+  readAloud.reset();
+  questions.reset();
   endSession();
   status("logout-status", "");
   decisions.reset();
@@ -124,8 +130,9 @@ async function system() {
   clear(flags);
   meta(flags, Object.entries(data.capabilities).map(([key, value]) => [key, value ? "启用" : "关闭"]));
 }
-const loaders = {overview, history, feedback: feedbackList, cognition, evolution: proposals, evaluation: evaluations, system};
-const errors = {overview: "overview-health", history: "history-list", cognition: "cognition-version",
+const loaders = {overview, history, questions: questions.load, feedback: feedbackList, cognition,
+  evolution: proposals, evaluation: evaluations, system};
+const errors = {overview: "overview-health", history: "history-list", questions: "question-history-list", cognition: "cognition-version",
   feedback: "feedback-list", evolution: "proposal-list", evaluation: "evaluation-list", system: "system-health"};
 function setMenu(open) {
   byId("navigation").classList.toggle("open", open);
@@ -134,6 +141,8 @@ function setMenu(open) {
 }
 function navigate(name, id) {
   if (!byId("view-" + name)) return;
+  readAloud.reset();
+  questions.leave();
   governance.leave();
   leavePage();
   const current = latest("navigation");

@@ -1,7 +1,7 @@
 """Workbench schema, question history, and the ledger for explicit writes."""
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, Index, String, inspect, select
+from sqlalchemy import CheckConstraint, DateTime, Index, String, inspect, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
@@ -106,10 +106,13 @@ def record_question(engine, submission_id, question):
             raise WebError(409, "submission_already_received", "这次提问已提交，请查看提问记录。") from None
 
 
-def list_questions(engine, limit, offset):
+def list_questions(engine, limit, offset, query=None):
     with Session(engine) as session:
         _require_question_schema(session)
-        rows = session.scalars(select(WebQuestion).where(WebQuestion.question.is_not(None))
+        stmt = select(WebQuestion).where(WebQuestion.question.is_not(None))
+        if query:
+            stmt = stmt.where(WebQuestion.question.icontains(query, autoescape=True))
+        rows = session.scalars(stmt
                                .order_by(WebQuestion.created_at.desc(), WebQuestion.id.desc())
                                .offset(offset).limit(limit + 1)).all()
         return {
@@ -117,6 +120,16 @@ def list_questions(engine, limit, offset):
                           for row in rows[:limit]],
             "next_offset": offset + limit if len(rows) > limit else None,
         }
+
+
+def update_question(engine, question_id, question):
+    with Session(engine) as session, session.begin():
+        _require_question_schema(session)
+        result = session.execute(update(WebQuestion)
+                                 .where(WebQuestion.id == question_id, WebQuestion.question.is_not(None))
+                                 .values(question=question))
+        if result.rowcount == 0:
+            raise WebError(404, "not_found", "未找到提问记录。")
 
 
 def delete_question(engine, question_id):

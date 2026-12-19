@@ -22,6 +22,9 @@
 | POST | /api/v1/decisions/drafts/{id}/save | authorize_save=true。保存服务端保留的原始结果，返回具有 run_id 的快照。重复请求返回同一记录。草稿最多保留 15 分钟，最长到当前会话结束。 |
 | GET | /api/v1/decisions | limit 默认 20，上限 50，offset 默认 0。只返回摘要和 next_offset。 |
 | GET | /api/v1/decisions/{run_id} | 已保存的运行正文及证据快照。 |
+| GET | /api/v1/questions | 提问记录。可用 q 按问题正文搜索，limit 默认 20、上限 100，offset 默认 0。返回 questions 和 next_offset。 |
+| POST | /api/v1/questions/{id}/edit | question 为编辑后的问题正文，返回 updated。只更新提问记录。 |
+| POST | /api/v1/questions/{id}/delete | 请求体为空对象。删除提问正文，返回 deleted。 |
 | POST | /api/v1/feedback | title、feedback、occurred_on、run_id、request_id、confirmed。返回待审核记录。 |
 | GET | /api/v1/memory | query、kind 可选、limit 上限 20。kind 接受 decision、experience、feedback。 |
 | POST | /api/v1/knowledge/search | query、top_k 默认 5，上限 10。匹配为空返回 200，依赖故障返回 503。 |

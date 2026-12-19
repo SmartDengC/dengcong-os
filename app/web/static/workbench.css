@@ -83,6 +83,14 @@ main { min-width: 0; }
 .row:last-child { border-bottom: 0; }
 .row > :first-child { min-width: 0; }
 .row small { display: block; margin-top: 3px; }
+.question-record { flex-wrap: wrap; align-items: flex-start; }
+.question-record > :first-child { flex: 1 1 30rem; min-width: 0; }
+.question-record .actions { flex-shrink: 0; margin-inline-start: auto; }
+.question-record button { white-space: nowrap; }
+.question-search { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.question-search label:first-child { flex: 1 1 15rem; }
+.question-editor { margin-top: 8px; }
+#question-history-status:empty { display: none; }
 .row-button { display: block; width: 100%; text-align: left; background: none; color: var(--text); border: 0; border-bottom: 1px solid var(--line); padding: 10px 7px; overflow-wrap: anywhere; }
 .row-button small { display: block; margin-top: 3px; }
 .row-button:hover { background: var(--blue-soft); }
@@ -118,6 +126,9 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--button); }
 .conclusion h4, .conclusion h5, .conclusion h6 { font-size: 1rem; }
 .conclusion p { white-space: pre-wrap; }
 .conclusion ul, .conclusion ol { padding-inline-start: 1.5em; }
+.conclusion li + li, .decision-points li + li { margin-block-start: 8px; }
+.decision-points { padding-inline-start: 1.5em; }
+.decision-points .conclusion { margin: 0; }
 .conclusion pre, .conclusion code { background: var(--soft); border-radius: 4px; }
 .conclusion code { padding: 0 .25em; }
 .conclusion pre { overflow-x: auto; padding: 10px; }
@@ -162,3 +173,17 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--button); }
   .inline-form { align-items: stretch; flex-direction: column; }
 }
 @media(prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
+.read-aloud {
+  position: fixed;
+  z-index: 30;
+  inset-inline-end: max(16px, env(safe-area-inset-right));
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  max-width: min(22rem, calc(100vw - 32px));
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 15%);
+}
+.read-aloud .status { margin: 6px 2px 0; }
+.read-aloud .status:empty { display: none; }
