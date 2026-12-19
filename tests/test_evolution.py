@@ -133,6 +133,21 @@ def test_save_snapshot_retains_cited_sources_and_redacts_sensitive_content(works
         assert private not in json.dumps(saved)
 
 
+def test_web_evidence_snapshot_still_requires_cited_items(workspace):
+    store, _ = workspace
+    request = Request(question="查询公开资料", mode="assistant", enable_web_search=True)
+    result = {
+        "mode": "assistant", "is_simulation": False,
+        "judgment": {
+            "conclusion": "结论", "rationale": [], "alternatives": [], "risks": [],
+            "uncertainties": [], "evidence_ids": ["W1"], "confidence": "medium",
+        },
+        "sources": {name: {"status": "empty"} for name in ("cognition", "memory", "knowledge", "web_search")},
+    }
+    with pytest.raises(EvolutionError, match="cited missing evidence"):
+        save_decision(store, request, result)
+
+
 def test_feedback_request_id_arbitrates_concurrent_retries(workspace):
     store, _ = workspace
     barrier = Barrier(4)

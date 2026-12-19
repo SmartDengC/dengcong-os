@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 from unicodedata import category, normalize
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -25,10 +26,11 @@ SOURCE_FIELDS = {
     "cognition": ("heading", "status", "content_sha256", "git_commit", "matches_git_commit"),
     "memory": ("id", "kind", "status", "source", "occurred_on"),
     "knowledge": ("source_id", "chunk_id", "filename", "document_version_id", "page_number", "score"),
+    "web_search": ("title", "date"),
 }
 VERSION_FIELDS = ("content_sha256", "git_commit", "matches_git_commit")
 MANAGED_VERSION_FIELDS = ("source_mode", "version_id", "version_number")
-LOCAL_ID = re.compile(r"[CMK][0-9]{1,3}")
+LOCAL_ID = re.compile(r"[CMKW][0-9]{1,3}")
 VERSION_ID = re.compile(r"[a-fA-F0-9]{7,64}")
 SECRET_PATTERN = re.compile(
     r"\b(?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|sqlite(?:\+\w+)?)://[^\s\"'<>]+"
@@ -198,10 +200,26 @@ def _version_id(value: object) -> str | None:
     return value if isinstance(value, str) and VERSION_ID.fullmatch(value) else None
 
 
+def _snapshot_web_url(value: object) -> str | None:
+    # Keep a complete URL or omit it. Truncation can change the link destination.
+    if not isinstance(value, str) or not value.isprintable() or safe_text(value, 4096) != value:
+        return None
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    if url.scheme in {"http", "https"} and url.hostname and url.username is None:
+        return value
+    return None
+
+
 def save_decision(store: EvolutionStore, request: Request, result: dict, *, session=None) -> str:
     try:
         judgment = SnapshotJudgment.model_validate(result["judgment"]).model_dump()
-        raw_sources = {name: SourceResult.model_validate(result["sources"][name]) for name in SOURCE_NAMES}
+        supplied_sources = result["sources"]
+        raw_sources = {name: SourceResult.model_validate(supplied_sources[name]) for name in SOURCE_NAMES}
+        if "web_search" in supplied_sources:
+            raw_sources["web_search"] = SourceResult.model_validate(supplied_sources["web_search"])
     except (KeyError, TypeError, ValidationError):
         raise EvolutionError("Decision result is invalid for snapshotting") from None
     if result.get("mode") != request.mode or result.get("is_simulation") is not (request.mode == "twin"):
@@ -227,6 +245,10 @@ def save_decision(store: EvolutionStore, request: Request, result: dict, *, sess
             provenance = _metadata(item.source, SOURCE_FIELDS[name] + (
                 MANAGED_VERSION_FIELDS if name == "cognition" and item.source.get("source_mode") == "managed" else ()
             ))
+            if name == "web_search":
+                url = _snapshot_web_url(item.source.get("url"))
+                if url is not None:
+                    provenance["url"] = url
             if name == "cognition" and isinstance(item.source.get("published_rule_refs"), list):
                 fields = ("rule_id", "proposal_id", "heading", "content_sha256")
                 provenance["published_rule_refs"] = [

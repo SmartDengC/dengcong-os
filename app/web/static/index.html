@@ -26,7 +26,11 @@
 
 <div id="workspace" class="workspace" hidden>
   <div id="read-aloud" class="read-aloud" hidden>
-    <button id="read-aloud-toggle" class="primary" type="button" aria-describedby="read-aloud-status">朗读选中文字</button>
+    <div class="actions">
+      <button id="read-aloud-toggle" class="subtle" type="button" aria-describedby="read-aloud-status">本地朗读</button>
+      <button id="mimo-read-aloud" class="primary" type="button" aria-describedby="mimo-read-aloud-note read-aloud-status">MiMo 朗读</button>
+    </div>
+    <p id="mimo-read-aloud-note" class="metadata">使用 MiMo 朗读会将选中文字发送给小米。</p>
     <p id="read-aloud-status" class="status" role="status"></p>
   </div>
   <div id="nav-overlay" class="overlay" hidden></div>

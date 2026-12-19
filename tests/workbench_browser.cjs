@@ -26,11 +26,21 @@ async function test(browser) {
       cancel: () => { speech.cancels++; },
     }});
     window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    const mimo = {plays: 0, stops: 0};
+    window.testMimo = mimo;
+    window.Audio = class {
+      constructor(src) { this.src = src; }
+      async play() {
+        if (++mimo.plays === 1) throw new DOMException("Autoplay blocked", "NotAllowedError");
+        mimo.src = this.src;
+      }
+      pause() { mimo.stops++; }
+    };
   });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const old = Promise.withResolvers(), verify = Promise.withResolvers();
-  let checks = 0, writes = 0;
+  let checks = 0, writes = 0, mimoRequests = 0;
   const status = "approved_pending_publication";
   const phrase = "发布待生效版本 v2";
   let records = Array.from({length: 21}, (_, i) => ({
@@ -63,13 +73,18 @@ async function test(browser) {
     const reply = (json, status = 200) => route.fulfill({json, status});
     if (key === "/" || key.startsWith("/static/")) {
       return route.fulfill({path: path.join(root, key === "/" ? "index.html" : path.basename(key)),
-        headers: {"Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'"}});
+        headers: {"Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; media-src blob:"}});
     }
     switch (key) {
       case "/auth/session": return reply({}, 401);
       case "/auth/challenge": case "/auth/login": return reply({csrf_token: "mock"});
       case "/auth/logout": return reply({});
       case "/system/status": return reply({ready: true, checks: {}, capabilities: {}});
+      case "/speech/mimo":
+        mimoRequests++;
+        assert.equal(request.headers()["x-csrf-token"], "mock");
+        assert.deepEqual(request.postDataJSON(), {text: "核对数据。", authorize_mimo: true});
+        return route.fulfill({body: "ID3mock-audio", contentType: "audio/mpeg"});
       case "/decisions": return reply(request.method() === "GET"
         ? {runs: [{run_id: "run", mode: "twin"}], next_offset: null} : decision);
       case "/decisions/run": return reply({...decision, mode: "twin", run_id: "run"});
@@ -171,7 +186,22 @@ async function test(browser) {
   await page.click("#history-list button");
   await contains("#history-detail", "模拟结论");
   await checkDecisionPoints("#history-detail");
+  assert.equal(mimoRequests, 0);
+  await page.locator("#history-detail .conclusion > ol > li").filter({hasText: "核对数据。"}).evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+  });
+  const mimoButton = page.locator("#mimo-read-aloud");
+  await mimoButton.click();
+  await contains("#mimo-read-aloud", "播放 MiMo 音频");
+  await mimoButton.click();
+  await page.waitForFunction(() => window.testMimo.src?.startsWith("blob:"));
+  assert.equal(mimoRequests, 1);
   await nav("questions");
+  await mimoButton.waitFor({state: "hidden"});
+  assert.equal(await page.evaluate(() => window.testMimo.stops), 1);
   const questions = page.locator("#question-history-list article");
   const search = page.locator("#question-history-search");
   await contains("#question-history-page", "第 1 页");

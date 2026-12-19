@@ -1,19 +1,27 @@
+import {api} from "./api.js";
 import {byId} from "./ui.js";
 
 const MAX_SELECTION_LENGTH = 6000;
+const MAX_MIMO_LENGTH = 1200;
 
 export function createReadAloud() {
   const workspace = byId("workspace");
   const panel = byId("read-aloud");
   const button = byId("read-aloud-toggle");
+  const mimoButton = byId("mimo-read-aloud");
   const notice = byId("read-aloud-status");
   const synth = window.speechSynthesis;
   let selected = "";
   let activeUtterance = null;
+  let mimo = null;
 
   function refresh() {
-    panel.hidden = !selected && !activeUtterance;
-    button.textContent = activeUtterance ? "停止朗读" : "朗读选中文字";
+    panel.hidden = !selected && !activeUtterance && !mimo;
+    button.textContent = activeUtterance ? "停止朗读" : "本地朗读";
+    button.disabled = Boolean(mimo);
+    mimoButton.disabled = Boolean(activeUtterance);
+    mimoButton.textContent = mimo?.needsPlay ? "播放 MiMo 音频"
+      : mimo ? "停止 MiMo 朗读" : "MiMo 朗读";
   }
 
   function updateSelection() {
@@ -24,7 +32,7 @@ export function createReadAloud() {
     const next = inPage ? selection.toString().trim() : "";
     if (next === selected) return;
     selected = next;
-    if (!activeUtterance) notice.textContent = "";
+    if (!activeUtterance && !mimo) notice.textContent = "";
     refresh();
   }
 
@@ -32,6 +40,13 @@ export function createReadAloud() {
     if (activeUtterance) {
       activeUtterance = null;
       synth.cancel();
+    }
+    if (mimo) {
+      const playback = mimo;
+      mimo = null;
+      playback.controller.abort();
+      playback.audio?.pause();
+      if (playback.url) URL.revokeObjectURL(playback.url);
     }
     notice.textContent = "";
     refresh();
@@ -90,12 +105,65 @@ export function createReadAloud() {
     speak(0);
   }
 
+  async function playMimoAudio(playback) {
+    playback.needsPlay = false;
+    notice.textContent = "正在朗读";
+    refresh();
+    try {
+      await playback.audio.play();
+    } catch (error) {
+      if (mimo !== playback) return;
+      if (error.name === "NotAllowedError") {
+        playback.needsPlay = true;
+        notice.textContent = "音频已生成，请点击播放。";
+        refresh();
+      } else {
+        stop();
+        notice.textContent = "无法播放 MiMo 音频，请重试。";
+      }
+    }
+  }
+
+  async function playMimo() {
+    if (mimo?.needsPlay) return playMimoAudio(mimo);
+    if (mimo) return stop();
+    if (!selected || workspace.hidden || activeUtterance) return;
+    if (Array.from(selected).length > MAX_MIMO_LENGTH) {
+      notice.textContent = "MiMo 每次最多朗读 1200 字，请缩短选区。";
+      return;
+    }
+    const playback = {controller: new AbortController()};
+    mimo = playback;
+    notice.textContent = "MiMo 正在生成音频…";
+    refresh();
+    try {
+      const audio = await api("/speech/mimo", {text: selected, authorize_mimo: true},
+        playback.controller.signal, {audio: true});
+      if (mimo !== playback) return;
+      playback.url = URL.createObjectURL(audio);
+      playback.audio = new Audio(playback.url);
+      playback.audio.onended = () => { if (mimo === playback) stop(); };
+      playback.audio.onerror = () => {
+        if (mimo !== playback) return;
+        stop();
+        notice.textContent = "无法播放 MiMo 音频，请重试。";
+      };
+      await playMimoAudio(playback);
+    } catch (error) {
+      if (mimo !== playback) return;
+      stop();
+      notice.textContent = error.message || "MiMo 朗读未能完成。";
+    }
+  }
+
   document.addEventListener("selectionchange", updateSelection);
   // Clicking the control must leave the text selection in place.
   button.addEventListener("pointerdown", event => event.preventDefault());
+  mimoButton.addEventListener("pointerdown", event => event.preventDefault());
   button.addEventListener("click", play);
+  mimoButton.addEventListener("click", playMimo);
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && activeUtterance) stop();
+    if (event.key === "Escape" && (activeUtterance || mimo)) stop();
   });
   window.addEventListener("pagehide", reset);
   synth?.getVoices();

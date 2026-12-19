@@ -18,6 +18,7 @@
 | GET | /health/live | 仅 status。无需会话。 |
 | GET | /health/ready | 已认证。就绪时 200，未就绪时 503，正文为健康状态。 |
 | GET | /api/v1/system/status | 时间、核心依赖、版本、开关及未完成操作计数。 |
+| POST | /api/v1/speech/mimo | text 最多 1200 字符，authorize_mimo=true。需配置服务端 MiMo API Key，成功返回 audio/mpeg。 |
 | POST | /api/v1/decisions | question、mode、keywords、include_knowledge、authorize_model、save_run、authorize_save、request_id、prepare_save。保存时返回具有 run_id 的持久快照。未保存且 prepare_save=true 时返回当前会话可用的 draft_id。 |
 | POST | /api/v1/decisions/drafts/{id}/save | authorize_save=true。保存服务端保留的原始结果，返回具有 run_id 的快照。重复请求返回同一记录。草稿最多保留 15 分钟，最长到当前会话结束。 |
 | GET | /api/v1/decisions | limit 默认 20，上限 50，offset 默认 0。只返回摘要和 next_offset。 |

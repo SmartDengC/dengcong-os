@@ -186,4 +186,5 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--button); }
   box-shadow: 0 6px 20px rgb(0 0 0 / 15%);
 }
 .read-aloud .status { margin: 6px 2px 0; }
+.read-aloud .metadata { margin: 6px 2px 0; }
 .read-aloud .status:empty { display: none; }

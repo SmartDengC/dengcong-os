@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -24,6 +25,7 @@ from app.memory.service import Memory, MemoryStore
 from app.web.operations import WebOperation, WebQuestion, WebSchema, list_questions, migrate
 from app.web.security import WebConfig
 from app.web.server import create_app
+from app.web import speech
 
 TOKEN = "4ZgbxQY5xKMBRJWvnNTZWeTo8N8efqqPYZT7XyQR2WI"
 ORIGIN = "http://127.0.0.1:8765"
@@ -59,9 +61,23 @@ class MockDecider:
         self.calls.append(request.question)
         if request.question == "failure":
             raise RuntimeError("private database password and payload")
-        return {"mode": request.mode, "is_simulation": request.mode == "twin", "sources": SOURCES,
+        sources = dict(SOURCES)
+        evidence_ids = []
+        if request.enable_web_search:
+            sources["web_search"] = {"status": "ok", "items": [
+                {"id": "W1", "kind": "web_search", "text": "公开发布记录", "source": {
+                    "title": "发布记录", "url": "https://example.test/releases", "date": "2026-12-19",
+                    "raw_provider_data": "should not be saved",
+                }},
+                {"id": "W2", "kind": "web_search", "text": "未引用的网页", "source": {
+                    "title": "其他网页", "url": "https://example.test/other",
+                }},
+            ]}
+            evidence_ids = ["W1"]
+        return {"mode": request.mode, "is_simulation": request.mode == "twin", "sources": sources,
                 "judgment": {"conclusion": "<script>不会执行</script>", "rationale": ["测试证据"], "alternatives": [],
-                             "risks": [], "uncertainties": ["信息有限"], "evidence_ids": [], "confidence": "medium"}}
+                             "risks": [], "uncertainties": ["信息有限"], "evidence_ids": evidence_ids,
+                             "confidence": "medium"}}
 
 
 @pytest.fixture
@@ -100,6 +116,60 @@ def auth_headers(client):
     response = login(client)
     assert response.status_code == 200, response.text
     return {"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": response.json()["csrf_token"]}
+
+
+def test_mimo_speech_requires_opt_in_and_returns_audio(web, monkeypatch):
+    client, *_ = web
+    path = "/api/v1/speech/mimo"
+    question = "第一条建议。\n第二条建议。"
+    consent = {"text": question, "authorize_mimo": True}
+    mp3 = b"ID3mock-audio"
+    upstream = []
+    upstream_status = 200
+
+    def handler(request):
+        assert str(request.url) == "https://api.xiaomimimo.com/v1/chat/completions"
+        assert request.headers["api-key"] == "fake-mimo-key"
+        upstream.append(json.loads(request.content))
+        if upstream_status != 200:
+            return httpx.Response(upstream_status, json={"error": "sensitive upstream details"})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "audio": {"data": base64.b64encode(mp3).decode()},
+        }}]})
+
+    original_client = httpx.AsyncClient
+
+    def client_with_mock_transport(**kwargs):
+        return original_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(speech.httpx, "AsyncClient", client_with_mock_transport)
+    monkeypatch.delenv("DENGCONG_MIMO_TTS_API_KEY", raising=False)
+    assert client.post(path, json=consent, headers={"Origin": ORIGIN}).status_code == 401
+    headers = auth_headers(client)
+    assert client.post(path, json=consent, headers={"Origin": ORIGIN}).status_code == 403
+    assert client.post(path, json={"text": question}, headers=headers).status_code == 403
+    assert client.post(path, json={**consent, "text": "文" * 1201}, headers=headers).status_code == 400
+    assert client.post(path, json=consent, headers=headers).json()["error"]["code"] == "tts_not_configured"
+    assert upstream == []
+
+    monkeypatch.setenv("DENGCONG_MIMO_TTS_API_KEY", "fake-mimo-key")
+    monkeypatch.setenv("DENGCONG_MIMO_TTS_VOICE", "茉莉")
+    response = client.post(path, json=consent, headers=headers)
+    assert response.status_code == 200 and response.content == mp3
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.headers["cache-control"] == "no-store"
+    assert "media-src blob:" in client.get("/").headers["content-security-policy"]
+    assert upstream == [{
+        "model": "mimo-v2.5-tts",
+        "messages": [{"role": "assistant", "content": question}],
+        "audio": {"format": "mp3", "voice": "茉莉"},
+        "stream": False,
+    }]
+
+    upstream_status = 401
+    failure = client.post(path, json=consent, headers=headers)
+    assert failure.status_code == 503 and failure.json()["error"]["code"] == "tts_access_denied"
+    assert "sensitive upstream details" not in failure.text
 
 
 def decision(**kwargs):
@@ -659,10 +729,12 @@ def test_governance_passphrase_configuration(monkeypatch, credential):
         WebConfig.from_env()
 
 
-def test_save_generated_decision_without_regenerating(web):
+@pytest.mark.parametrize("web_search", [False, True])
+def test_save_generated_decision_without_regenerating(web, web_search):
     client, model, _, now, _, _ = web
     headers = auth_headers(client)
-    generated = client.post("/api/v1/decisions", json=decision(question="原始自测问题", prepare_save=True),
+    generated = client.post("/api/v1/decisions", json=decision(question="原始自测问题", prepare_save=True,
+                                                               enable_web_search=web_search),
                             headers=headers)
     assert generated.status_code == 200
     draft = generated.json()["draft_id"]
@@ -681,6 +753,14 @@ def test_save_generated_decision_without_regenerating(web):
     record = saved.json()
     assert record["inputs"]["question"] == "原始自测问题"
     assert record["judgment"]["conclusion"] == generated.json()["judgment"]["conclusion"]
+    if web_search:
+        assert record["judgment"]["evidence_ids"] == ["W1"]
+        [evidence] = record["sources"]["web_search"]["items"]
+        assert evidence["id"] == "W1" and evidence["kind"] == "web_search"
+        assert evidence["source"] == {
+            "title": "发布记录", "url": "https://example.test/releases", "date": "2026-12-19",
+        }
+        assert client.get(f"/api/v1/decisions/{record['run_id']}").json() == record
     assert client.post(path, json={"authorize_save": True}, headers=headers).json() == record
     assert model.calls == ["原始自测问题"]
     assert len(client.get("/api/v1/decisions").json()["runs"]) == 1

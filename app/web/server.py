@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from app.agent.service import InvalidModelAnswer, ModelReadTimeout, Request as DecisionRequest, model_read_timeout_seconds
@@ -34,13 +34,14 @@ from app.knowledge.supermew import KnowledgeUnavailable
 from app.ops.health import status
 from app.web.operations import Journal, delete_question, list_questions, record_question, update_question
 from app.web.security import Security, WebConfig, WebError, forbidden
+from app.web.speech import MAX_SPEECH_TEXT, synthesize_mimo
 
 SC = StringConstraints
 Text = Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=2000)]
 STATIC = Path(__file__).with_name("static")
 LOGGER = logging.getLogger("dengcong.web")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
-       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+       "connect-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SECURITY_HEADERS = {
     "Cache-Control": "no-store", "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
@@ -88,6 +89,11 @@ class SaveDecisionDraft(Body):
 
 class EditQuestion(Body):
     question: Text
+
+
+class Speech(Body):
+    text: Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=MAX_SPEECH_TEXT)]
+    authorize_mimo: bool = False
 
 
 class Feedback(Body):
@@ -303,6 +309,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
     session_cookie = {"key": config.session_cookie, "path": "/api/v1" if config.reverse_proxy else "/", **cookie_flags}
     challenge_cookie = {"key": config.challenge_cookie, "path": "/api/v1/auth", **cookie_flags}
     paid = asyncio.Lock()
+    speech_in_flight = asyncio.Lock()
     drafts: dict[str, DecisionDraft] = {}
 
     def clear_drafts(owner):
@@ -315,6 +322,18 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def system_status(_request):
         return output(await asyncio.to_thread(status, services))
+
+    async def speak(request):
+        data = await body(request, Speech)
+        if not data.authorize_mimo:
+            raise forbidden()
+        check_text(data.text)
+        if speech_in_flight.locked():
+            raise WebError(429, "tts_busy", "已有 MiMo 朗读正在生成，请稍后重试。", retryable=True)
+        async with speech_in_flight:
+            security.speech_call()
+            audio = await until_disconnect(request, synthesize_mimo(data.text))
+        return Response(audio, media_type="audio/mpeg")
 
     async def ready(_request):
         result = await asyncio.to_thread(status, services)
@@ -536,6 +555,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("GET", "/api/v1/auth/challenge", challenge), ("POST", "/api/v1/auth/login", login),
         ("GET", "/api/v1/auth/session", session), ("POST", "/api/v1/auth/logout", logout),
         ("GET", "/api/v1/system/status", system_status),
+        ("POST", "/api/v1/speech/mimo", speak),
         ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
         ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/decisions/drafts/{id}/save", save_decision_draft),
         ("GET", "/api/v1/questions", questions), ("POST", "/api/v1/questions/{id}/edit", edit_question),

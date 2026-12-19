@@ -164,6 +164,7 @@ class Security:
         self.challenges: dict[str, Ticket] = {}
         self.login_attempts = deque()
         self.model_attempts = deque()
+        self.speech_attempts = deque()
         self.knowledge_attempts = deque()
         self.governance_attempts = deque()
         self.review_grants: dict[str, float] = {}
@@ -310,6 +311,9 @@ class Security:
 
     def model_call(self):
         self._rate(self.model_attempts, window=3600, count=30)
+
+    def speech_call(self):
+        self._rate(self.speech_attempts, window=60, count=12)
 
     def knowledge_call(self):
         self._rate(self.knowledge_attempts, window=60, count=20)

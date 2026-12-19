@@ -29,9 +29,9 @@ export function endSession() {
 
 export function forgetRevision(form) { state.receipt.delete(form); }
 
-export async function api(path, body, signal) {
+export async function api(path, body, signal, {audio = false} = {}) {
   const epoch = state.epoch;
-  const headers = {Accept: "application/json"};
+  const headers = {Accept: audio ? "audio/mpeg, application/json" : "application/json"};
   const options = {credentials: "same-origin", cache: "no-store", headers, signal};
   if (body !== undefined) {
     options.method = "POST"; options.body = JSON.stringify(body);
@@ -39,7 +39,11 @@ export async function api(path, body, signal) {
     if (state.csrf) headers["X-CSRF-Token"] = state.csrf;
   }
   const response = await fetch("/api/v1" + path, options);
-  const data = await response.json();
+  const wantsAudio = audio && response.ok;
+  if (wantsAudio && response.headers.get("Content-Type") !== "audio/mpeg") {
+    throw new Error("服务端未返回可播放的音频。");
+  }
+  const data = await (wantsAudio ? response.blob() : response.json());
   if (epoch !== state.epoch) throw new Error("会话已更新。");
   if (response.status === 401 && path !== "/auth/login" && path !== "/auth/session") expired("会话已失效，请重新登录。");
   if (!response.ok) {
