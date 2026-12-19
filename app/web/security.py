@@ -87,7 +87,15 @@ class WebConfig:
         if os.getenv("DENGCONG_ENABLE_WEB") != "1":
             raise ValueError("Web is disabled; set DENGCONG_ENABLE_WEB=1")
         token = os.getenv("DENGCONG_WEB_ACCESS_TOKEN", "")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) or len(set(token)) < 16:
+        password = os.getenv("DENGCONG_WEB_ACCESS_PASSWORD", "")
+        if token and password:
+            raise ValueError("Set only one of DENGCONG_WEB_ACCESS_PASSWORD and DENGCONG_WEB_ACCESS_TOKEN")
+        if password:
+            # The login input's maxlength counts UTF-16 code units.
+            if (len(password) < 15 or not password.isprintable() or password != password.strip()
+                    or len(password.encode("utf-16-le")) > 256):
+                raise ValueError("Use a printable Web login password of 15–128 characters without outer whitespace")
+        elif not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) or len(set(token)) < 16:
             raise ValueError("Configure a randomly generated URL-safe Web access token")
         try:
             port = int(os.getenv("DENGCONG_WEB_PORT", "8765"))
@@ -102,7 +110,8 @@ class WebConfig:
             if not (short_passphrase or long_token):
                 raise ValueError("Configure an independent Web governance passphrase (6–20 characters) or long token")
             governance = hashlib.sha256(credential.encode()).digest()
-        return cls(os.getenv("DENGCONG_WEB_HOST", "127.0.0.1"), port, hashlib.sha256(token.encode()).digest(),
+        return cls(os.getenv("DENGCONG_WEB_HOST", "127.0.0.1"), port,
+                   hashlib.sha256((password or token).encode()).digest(),
                    governance_hash=governance, analysis_hourly_calls=calls,
                    access_mode=os.getenv("DENGCONG_WEB_ACCESS_MODE", "local"),
                    public_origin=os.getenv("DENGCONG_WEB_PUBLIC_ORIGIN", ""))

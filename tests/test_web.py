@@ -214,6 +214,36 @@ def test_knowledge_semantics_and_rate_limit(web):
     assert model.calls == []
 
 
+def test_web_custom_password_login_and_rotation(monkeypatch):
+    monkeypatch.setenv("DENGCONG_ENABLE_WEB", "1")
+    monkeypatch.setenv("DENGCONG_ENABLE_WEB_GOVERNANCE", "0")
+    monkeypatch.delenv("DENGCONG_WEB_ACCESS_TOKEN", raising=False)
+    password = "独立测试口令 with spaces !"
+    new_password = "Updated test password !"
+    monkeypatch.setenv("DENGCONG_WEB_ACCESS_PASSWORD", password)
+    with TestClient(create_app(), base_url=ORIGIN, client=("127.0.0.1", 5555)) as client:
+        assert login(client, password + "?").status_code == 401
+        assert login(client, password).status_code == 200
+        cookies = dict(client.cookies)
+
+    monkeypatch.setenv("DENGCONG_WEB_ACCESS_PASSWORD", new_password)
+    with TestClient(create_app(), base_url=ORIGIN, client=("127.0.0.1", 5555), cookies=cookies) as client:
+        assert client.get("/api/v1/auth/session").status_code == 401
+        assert login(client, password).status_code == 401
+        assert login(client, new_password).status_code == 200
+
+    monkeypatch.setenv("DENGCONG_WEB_ACCESS_TOKEN", TOKEN)
+    with pytest.raises(ValueError, match="Set only one"):
+        WebConfig.from_env()
+
+    monkeypatch.delenv("DENGCONG_WEB_ACCESS_TOKEN")
+    monkeypatch.setenv("DENGCONG_ENABLE_WEB_GOVERNANCE", "1")
+    monkeypatch.setenv("DENGCONG_WEB_GOVERNANCE_TOKEN", password)
+    monkeypatch.setenv("DENGCONG_WEB_ACCESS_PASSWORD", password)
+    with pytest.raises(ValueError, match="independent credential"):
+        WebConfig.from_env()
+
+
 def test_web_start_requires_opt_in_token_and_literal_loopback(monkeypatch):
     monkeypatch.delenv("DENGCONG_ENABLE_WEB", raising=False)
     with pytest.raises(ValueError, match="disabled"):
