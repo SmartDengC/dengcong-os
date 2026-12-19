@@ -246,7 +246,7 @@ class EvolutionStore:
                 raise EvolutionError("Cognition proposal not found")
             if row.status != "pending_review":
                 raise EvolutionError("Only pending proposals can be reviewed")
-            if web_owner or (action == "approve" and current_git_commit is not None):
+            if web_owner or current_git_commit is not None:
                 from app.cognition.store import proposal_digest
 
                 if reviewed_digest is None or reviewed_digest != proposal_digest(row):

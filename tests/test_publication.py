@@ -116,8 +116,20 @@ def candidate(evolution, version, *, data=None, feedback_id=None, approve=True, 
     return row
 
 
+def activate(service, published):
+    key = published["version_id"]
+    plan = service.transition_plan("activate", key)
+    return service.transition("activate", key, plan["plan_digest"], REASON)
+
+
+def publish_and_activate(service, plan, reason):
+    published = service.execute(plan, reason)
+    activate(service, published)
+    return published
+
+
 def bootstrap(service, source):
-    service.execute(service.bootstrap_plan(source), REASON)
+    publish_and_activate(service, service.bootstrap_plan(source), REASON)
     return service.current()
 
 
@@ -240,6 +252,10 @@ def test_migration_publish_rollback_history_and_decision_version(backend, tmp_pa
     assert service.doctor()["versions_verified"] == 1
     published = service.execute(plan, REASON)
     assert service.execute(plan, REASON) == published
+    assert service.current().commit == initial.commit
+    assert not evolution.get_proposal(pid)["effective"]
+    assert service.historical_snapshot(published["version_id"]).git_commit == published["git_commit"]
+    activate(service, published)
     assert service.current().manifest.version_number == 2
     assert service.detail(published["version_id"])["review_event_id"]
     assert evolution.get_proposal(pid)["effective"] is True
@@ -253,6 +269,7 @@ def test_migration_publish_rollback_history_and_decision_version(backend, tmp_pa
     assert evolution.get_run(run_id)["sources"]["cognition"]["version"]["version_id"] == str(initial.manifest.version_id)
 
     rolled = service.execute(service.rollback_plan(str(initial.manifest.version_id)), REASON)
+    activate(service, rolled)
     assert rolled["version_number"] == 3 and rolled["git_commit"] not in {initial.commit, published["git_commit"]}
     assert service.current().raw == initial.raw and service.current().manifest.active_rule_refs == []
     assert evolution.get_proposal(pid)["status"] == "published" and not evolution.get_proposal(pid)["effective"]
@@ -353,7 +370,7 @@ def test_tampered_candidates_and_new_baselines_are_refused(workspace):
     assert service.repo.head() == initial.commit
     another = candidate(evolution, initial)
     pending = service.preview(another["proposal_id"])
-    service.execute(service.preview(candidate(evolution, initial)["proposal_id"]), REASON)
+    publish_and_activate(service, service.preview(candidate(evolution, initial)["proposal_id"]), REASON)
     with pytest.raises(PublicationError, match="baseline"):
         service.execute(pending, REASON)
 
@@ -364,7 +381,7 @@ def operation(service):
     return service.operation_info(result["operation_id"])
 
 
-@pytest.mark.parametrize("failure", ["before_prepare", "build", "after_cas", "finalize"])
+@pytest.mark.parametrize("failure", ["before_prepare", "build", "finalize"])
 def test_publication_failure_and_idempotent_recovery(workspace, monkeypatch, failure):
     service, evolution, source = workspace
     initial = bootstrap(service, source)
@@ -378,15 +395,6 @@ def test_publication_failure_and_idempotent_recovery(workspace, monkeypatch, fai
             event.listen(PublicationOperation, "before_insert", fail)
         elif failure == "build":
             mock.setattr(service.repo, "build", fail)
-        elif failure == "after_cas":
-            # Simulate interruption before the process can record ref_updated.
-            def interrupt(op, state, error=None):
-                if state == "ref_updated":
-                    fail()
-                return original_state(op, state, error)
-
-            original_state = service.store.update_state
-            mock.setattr(service.store, "update_state", interrupt)
         else:
             mock.setattr(service.store, "finalize", fail)
         try:
@@ -409,10 +417,12 @@ def test_publication_failure_and_idempotent_recovery(workspace, monkeypatch, fai
         assert service.recover(prepared["operation_id"], prepared, REASON)["state"] == "cancelled"
         assert service.execute(plan, REASON)["version_number"] == 2
     else:
-        assert service.repo.head() != initial.commit
+        assert service.repo.head() == initial.commit
         recovered = service.recover(prepared["operation_id"], prepared, REASON)
-        assert recovered["state"] == "finalized"
+        assert recovered["state"] == "published_pending_activation"
         assert service.recover(prepared["operation_id"], prepared, REASON) == recovered
+        assert service.current().commit == initial.commit
+        activate(service, recovered)
         assert service.current().commit == recovered["git_commit"]
     with service.store.tx() as session:
         assert len(session.scalars(select(CognitionVersion)).all()) == 2
@@ -423,15 +433,17 @@ def test_compare_and_swap_conflict_and_inconsistent_projection_fail_closed(works
     service, evolution, source = workspace
     initial = bootstrap(service, source)
     plan = service.preview(candidate(evolution, initial)["proposal_id"])
+    published = service.execute(plan, REASON)
     with monkeypatch.context() as mock:
         def conflicting_advance(oid, _expected):
-            # The correct new object cannot replace a ref with an incorrect expected OID.
             GitRepository.advance(service.repo, oid, "f" * 40)
         mock.setattr(service.repo, "advance", conflicting_advance)
-        with pytest.raises(PublicationError, match="compare-and-swap"):
-            service.execute(plan, REASON)
-    assert service.current().commit == initial.commit
-    service.execute(plan, REASON)
+        with pytest.raises(PublicationError):
+            activate(service, published)
+    assert service.repo.head() == initial.commit
+    prepared = operation(service)
+    assert service.recover(prepared["operation_id"], prepared, REASON)["state"] == "cancelled"
+    activate(service, published)
     head = service.current()
     with service.store.tx() as session:
         row = session.get(CognitionVersion, str(head.manifest.version_id))
@@ -456,7 +468,7 @@ def test_gateway_pins_formal_snapshot_and_returns_authorized_sources_during_reco
         async def search(self, query, top_k):
             # Change the real managed version after this query has pinned its snapshot.
             if service.repo.head() == initial.commit:
-                await asyncio.to_thread(service.execute, plan, REASON)
+                await asyncio.to_thread(publish_and_activate, service, plan, REASON)
             return [KnowledgeChunk(text="RAG reference", source_id="doc", chunk_id="chunk")]
 
     def fail():
@@ -535,17 +547,17 @@ def test_replacement_and_rollback_restore_the_correct_effective_rule(workspace):
     service, evolution, source = workspace
     initial = bootstrap(service, source)
     original = candidate(evolution, initial)["proposal_id"]
-    first = service.execute(service.preview(original), REASON)
+    first = publish_and_activate(service, service.preview(original), REASON)
     active = service.current()
     [first_ref] = active.manifest.active_rule_refs
     replacement = candidate(evolution, active, data={
         **CANDIDATE, "old_rule": RULE, "proposed_rule": "RAG 学习仅实现一个可测试的检索模块。",
     })["proposal_id"]
-    service.execute(service.preview(replacement), REASON)
+    publish_and_activate(service, service.preview(replacement), REASON)
     [second_ref] = service.current().manifest.active_rule_refs
     assert second_ref.rule_id == first_ref.rule_id and second_ref.proposal_id == replacement
     assert not evolution.get_proposal(original)["effective"] and evolution.get_proposal(replacement)["effective"]
-    service.execute(service.rollback_plan(first["version_id"]), REASON)
+    publish_and_activate(service, service.rollback_plan(first["version_id"]), REASON)
     assert evolution.get_proposal(original)["effective"] and not evolution.get_proposal(replacement)["effective"]
 
 
@@ -571,7 +583,7 @@ def test_unexpected_ref_in_recovery_is_never_rewritten(workspace, monkeypatch):
     with pytest.raises(PublicationError, match="recovery_required"):
         service.recover(op["operation_id"], op, REASON)
     assert service.repo.head() == bogus and service.doctor()["status"] == "recovery_required"
-    assert service.operation_info(op["operation_id"])["state"] == "recovery_required"
+    assert service.operation_info(op["operation_id"])["recovery_action"] == "blocked"
 
 
 def test_cli_gates_and_allowlisted_export(workspace, tmp_path, monkeypatch, capsys):
@@ -672,7 +684,7 @@ def test_publish_added_rule_preserves_later_rule_references(workspace):
     older_id = candidate(evolution, initial, data={
         **CANDIDATE, "target_heading": "公开原则", "old_rule": "以清晰的步骤验证结论。",
     })["proposal_id"]
-    service.execute(service.preview(older_id), REASON)
+    publish_and_activate(service, service.preview(older_id), REASON)
     before = service.current()
     [existing] = before.manifest.active_rule_refs
     new_rule = "研究 RAG 时记录检索失败的样例。"
@@ -680,7 +692,7 @@ def test_publish_added_rule_preserves_later_rule_references(workspace):
     added_id = candidate(evolution, before, data=addition)["proposal_id"]
     plan = service.preview(added_id)
     assert service.current().commit == before.commit
-    service.execute(plan, REASON)
+    publish_and_activate(service, plan, REASON)
     after = service.current()
     [added, shifted] = after.manifest.active_rule_refs
     assert added.proposal_id == added_id
@@ -690,3 +702,156 @@ def test_publish_added_rule_preserves_later_rule_references(workspace):
     assert after.raw.index(new_rule.encode()) < after.raw.index("## 公开原则".encode())
     with pytest.raises(PublicationError, match="already exists"):
         apply_rule(after, proposal_id=str(uuid4()), candidate=addition)
+
+
+def test_managed_cli_approval_serializes_with_publication(workspace, monkeypatch):
+    from app.evolution import cli as review_cli
+
+    service, evolution, source = workspace
+    initial = bootstrap(service, source)
+    target = candidate(evolution, initial, approve=False)["proposal_id"]
+    other = candidate(evolution, initial)["proposal_id"]
+    monkeypatch.setenv("DENGCONG_ENABLE_EVOLUTION", "1")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    def approve():
+        answers = iter([REASON, f"approve {target}"])
+        monkeypatch.setattr("builtins.input", lambda _: next(answers))
+        return review_cli.main(["approve", target])
+
+    with service.store.lock():
+        assert approve() == 1
+    assert evolution.get_proposal(target)["review_events"] == []
+    publish_and_activate(service, service.preview(other), REASON)
+    assert approve() == 1
+    assert evolution.get_proposal(target)["status"] == "stale"
+    target = candidate(evolution, service.current(), approve=False)["proposal_id"]
+    assert approve() == 0
+    result = evolution.get_proposal(target)
+    assert result["status"] == "approved_pending_publication"
+    assert len(result["review_events"]) == 1
+
+
+def test_withdrawal_keeps_history_and_blocks_stale_activation(workspace):
+    service, evolution, source = workspace
+    first = service.execute(service.bootstrap_plan(source), REASON)
+    assert service.repo.head() is None
+    assert service.historical_snapshot(first["version_id"]).git_commit == first["git_commit"]
+    activate(service, first)
+    initial = service.current()
+    second = publish_and_activate(service, service.preview(candidate(evolution, initial)["proposal_id"]), REASON)
+    third = service.execute(service.rollback_plan(first["version_id"]), REASON)
+    key = third["version_id"]
+    stale = service.transition_plan("activate", key)
+    with pytest.raises(PublicationError, match="pending"):
+        service.rollback_plan(first["version_id"])
+    with pytest.raises(PublicationError):
+        service.transition("withdraw", key, stale["plan_digest"], REASON)
+    withdraw = service.transition_plan("withdraw", key)
+    service.transition("withdraw", key, withdraw["plan_digest"], REASON)
+    assert service.current().commit == second["git_commit"]
+    assert service.detail(key)["state"] == "withdrawn"
+    with pytest.raises(PublicationError):
+        service.historical_snapshot(key)
+    with pytest.raises(PublicationError):
+        service.rollback_plan(key)
+    fourth = service.execute(service.rollback_plan(first["version_id"]), REASON)
+    assert fourth["version_number"] == 4 and fourth["parent_version_id"] == second["version_id"]
+    with pytest.raises(PublicationError):
+        service.transition("activate", key, stale["plan_digest"], REASON)
+    activate(service, fourth)
+    assert service.current().raw == initial.raw
+    assert service.backup_inventory()["version_count"] == 4
+
+
+def test_recover_activation_after_ref_update(workspace, monkeypatch):
+    service, evolution, source = workspace
+    initial = bootstrap(service, source)
+    published = service.execute(service.preview(candidate(evolution, initial)["proposal_id"]), REASON)
+    def interrupt(*args):
+        raise PublicationError("Injected failure")
+    with monkeypatch.context() as mock:
+        mock.setattr(service, "_finish_activation", interrupt)
+        with pytest.raises(PublicationError, match="Injected"):
+            activate(service, published)
+    assert service.repo.head() == published["git_commit"]
+    with pytest.raises(PublicationError, match="recovery_required"):
+        service.current()
+    op = operation(service)
+    assert op["recovery_action"] == "finalize"
+    monkeypatch.setattr(service.repo, "advance", interrupt)
+    assert service.recover(op["operation_id"], op, REASON)["state"] == "activated"
+    assert service.current().commit == published["git_commit"]
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgresql"], indirect=True)
+def test_revision_one_upgrade_and_publication_race(backend, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.cognition.store import CognitionState, SchemaRevision, StateOperation
+
+    service, evolution = initialize(backend or f"sqlite:///{tmp_path / 'upgrade.sqlite'}", tmp_path, monkeypatch)
+    service.store.migrate()
+    initial = bootstrap(service, source_skill(tmp_path.resolve()))
+    # Recreate the revision-one schema around an existing verified release.
+    with service.store.engine.begin() as connection:
+        connection.execute(SchemaRevision.__table__.delete().where(SchemaRevision.revision == 2))
+        StateOperation.__table__.drop(connection)
+        CognitionState.__table__.drop(connection)
+    with pytest.raises(PublicationError, match="baseline mismatch"):
+        service.store.migrate(repo=GitRepository(tmp_path.resolve() / "wrong.git"))
+    service.store.migrate(repo=service.repo)
+    service.store.migrate(repo=service.repo)
+    assert service.current().commit == initial.commit
+    assert service.doctor()["pending_version_id"] is None
+    plans = [service.preview(candidate(evolution, initial)["proposal_id"]) for _ in range(2)]
+    started, release = Event(), Event()
+    build = service.repo.build
+
+    def delayed(*args):
+        started.set()
+        assert release.wait(20)
+        return build(*args)
+
+    monkeypatch.setattr(service.repo, "build", delayed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(service.execute, plans[0], REASON)
+        try:
+            assert started.wait(20)
+            with pytest.raises(PublicationError, match="already running"):
+                service.execute(plans[1], REASON)
+        finally:
+            release.set()
+        result = task.result()
+    assert service.doctor()["pending_version_id"] == result["version_id"]
+    assert service.current().commit == initial.commit
+    with pytest.raises(PublicationError, match="pending"):
+        service.execute(plans[1], REASON)
+    assert len(service.versions()) == 2
+    service.store.engine.dispose()
+
+
+def test_cli_requires_fresh_confirmation_for_each_state_change(workspace, monkeypatch):
+    service, evolution, source = workspace
+    monkeypatch.setenv("DENGCONG_ENABLE_PUBLICATION", "1")
+    monkeypatch.setattr(cli, "configured_service", lambda: service)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    first = service.execute(service.bootstrap_plan(source), REASON)
+    key = first["version_id"]
+    assert cli.main(["activate-preview", key]) == 0
+    wrong_action = service.transition_plan("withdraw", key)
+    answers = iter([REASON, f"activate {key} {wrong_action['plan_digest']}"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert cli.main(["activate", key]) == 1
+    assert service.repo.head() is None
+    monkeypatch.setattr("builtins.input", lambda prompt: REASON if prompt == "Reason: " else prompt.split("'")[1])
+    assert cli.main(["activate", key]) == 0
+    proposal = candidate(evolution, service.current())
+    assert cli.main(["publish", proposal["proposal_id"]]) == 0
+    pending = service.doctor()["pending_version_id"]
+    assert cli.main(["withdraw-preview", pending]) == 0
+    assert cli.main(["withdraw", pending]) == 0
+    assert service.current().commit == first["git_commit"]
+    assert service.detail(pending)["state"] == "withdrawn"

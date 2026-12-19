@@ -2,19 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
+from collections.abc import Callable
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
-import ipaddress
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.cognition.publication import get_active_snapshot
 from app.cognition.service import SkillSnapshot, search_sections
-from app.knowledge.supermew import SuperMewProvider
-from app.memory.service import MemoryStore, configured_engine
+from app.knowledge.provider import KnowledgeProvider
+from app.memory.service import MemoryStore
+from app.ops import performance
+from app.retrieval.evidence import Evidence
+from app.retrieval.memory import search_candidates
 
 Mode = Literal['assistant', 'twin']
 DEFAULT_MODEL_READ_TIMEOUT_SECONDS = 60
@@ -31,14 +34,6 @@ class Request(BaseModel):
         if any(not t.strip() or len(t.strip()) > 250 for t in self.keywords):
             raise ValueError('Each keyword must contain 1–250 characters')
         return list(dict.fromkeys(t.strip() for t in self.keywords)) or [self.question[:250]]
-
-
-class Evidence(BaseModel):
-    id: str
-    kind: Literal['cognition', 'memory', 'knowledge']
-    text: str
-    source: dict
-    truncated: bool = False
 
 
 class SourceResult(BaseModel):
@@ -88,14 +83,13 @@ def _result(items: list[Evidence], version: dict | None = None) -> SourceResult:
     return SourceResult(status='ok' if items else 'empty', items=items, version=version)
 
 
-def cognition(request: Request, *, snapshot: SkillSnapshot | None = None) -> SourceResult:
-    s = snapshot if snapshot is not None else get_active_snapshot()
+def cognition(request: Request, *, snapshot: SkillSnapshot) -> SourceResult:
     matches = []
     for term in request.terms():
-        for section in search_sections(s, term, 5):
+        for section in search_sections(snapshot, term, 5):
             if section not in matches:
                 matches.append(section)
-    version = s.version_metadata()
+    version = snapshot.version_metadata()
     items = []
     for index, section in enumerate(matches[:5], start=1):
         source = dict(heading=section.heading, status=section.status, **version)
@@ -105,24 +99,19 @@ def cognition(request: Request, *, snapshot: SkillSnapshot | None = None) -> Sou
     return _result(items, version)
 
 
-def memory(request: Request) -> SourceResult:
-    store = MemoryStore(configured_engine())
-    records = {}
-    for term in request.terms():
-        for kind in ('decision', 'experience'):
-            for row in store.search(term, 5, kind=kind):
-                records[row['id']] = row
+def memory(request: Request, *, store: MemoryStore) -> SourceResult:
+    records = search_candidates(store, request.terms(), per_group_limit=5)
     items = []
-    for i,row in enumerate(list(records.values())[:6]):
+    for i, row in enumerate(records[:6]):
         text = json.dumps(dict(title=row['title'], body=row['body'], details=row['details']), ensure_ascii=False)
         items.append(_item(f'M{i+1}', 'memory', text, {k:row[k] for k in ('id','kind','status','source','occurred_on')}))
     return _result(items)
 
 
-async def knowledge(request: Request) -> SourceResult:
+async def knowledge(request: Request, *, provider_factory: Callable[[], KnowledgeProvider]) -> SourceResult:
     if not request.include_knowledge:
         return SourceResult(status='skipped')
-    chunks = await SuperMewProvider.from_env().search(request.question, 5)
+    chunks = await provider_factory().search(request.question, 5)
     return _result([_item(f'K{i+1}', 'knowledge', c.text, c.model_dump(exclude={'text'})) for i,c in enumerate(chunks)])
 
 
@@ -153,13 +142,17 @@ class ChatModel:
         return cls(os.getenv('DENGCONG_LLM_URL',''), os.getenv('DENGCONG_LLM_API_KEY',''),
                    os.getenv('DENGCONG_LLM_MODEL',''), read_timeout_seconds=model_read_timeout_seconds())
 
+    @performance.timed("model")
     async def generate(self, system: str, payload: str) -> str:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(self.read_timeout_seconds, connect=5),
                                          follow_redirects=False, trust_env=False, transport=self.transport) as client:
                 res = await client.post(self.endpoint, headers={'Authorization': f'Bearer {self.key}'}, json={'model':self.model,'messages':[{'role':'system','content':system},{'role':'user','content':payload}], 'stream':False})
                 res.raise_for_status()
-                content = res.json()['choices'][0]['message']['content']
+                response = res.json()
+                if performance.metrics is not None and isinstance(response, dict):
+                    performance.metrics.usage(len(system) + len(payload), response.get("usage"))
+                content = response['choices'][0]['message']['content']
                 if not isinstance(content,str) or not content.strip() or len(content)>32000:
                     raise ValueError('invalid response')
                 return content

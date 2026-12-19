@@ -9,6 +9,9 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.cognition.activation import Activation
+from app.cognition.recovery import Recovery
+from app.cognition.errors import PublicationConflict, PublicationNotFound
 from app.cognition.patch import apply_rule, diff_text, terminal_text
 from app.cognition.repository import (
     MAX_SKILL_BYTES, GitRepository, Manifest, RuleRef, Version, canonical, digest, safe_absolute,
@@ -39,10 +42,11 @@ class Plan:
     source_path: str | None = None
     source_git_commit: str | None = None
     review_metadata: dict | None = field(repr=False, default=None)
+    current_number: int | None = None
 
     def description(self) -> dict:
         return {
-            "operation_type": self.action, "expected_git_commit": self.expected_commit,
+            "protocol": 2, "operation_type": self.action, "expected_git_commit": self.expected_commit,
             "parent_version_id": self.parent_version_id, "version_number": self.version_number,
             "previous_sha256": digest(self.before) if self.expected_commit else None,
             "content_sha256": digest(self.raw), "proposal_id": self.proposal_id,
@@ -123,7 +127,7 @@ def load_evaluation_snapshot(version_id: str):
     return configured_service().historical_snapshot(version_id)
 
 
-class PublicationService:
+class PublicationService(Activation, Recovery):
     def __init__(self, repo: GitRepository, store: PublicationStore):
         self.repo = repo
         self.store = store
@@ -132,17 +136,19 @@ class PublicationService:
         with self.store.tx(connection) as session:
             return self._current(session)
 
-    def _current(self, session, *, allow_empty: bool = False) -> Version | None:
+    def _current(self, session, *, allow_empty: bool = False, read=None) -> Version | None:
         self.store.ensure_ready(session)
         head = self.repo.head(permit_missing=allow_empty)
-        if self.store.active(session) is not None:
+        if self.store.active(session) is not None or self.store.switching(session) is not None:
             raise RecoveryRequired("recovery_required: a publication operation is incomplete; run doctor")
-        row = self.store.latest(session)
-        if allow_empty and row is None and head is None:
-            return None
+        row = self.store.formal(session)
+        if row is None and head is None:
+            if allow_empty:
+                return None
+            raise PublicationConflict("No version has been activated")
         if head is None or row is None or row.git_commit != head:
             raise RecoveryRequired("recovery_required: managed Git ref and database do not agree")
-        version = self.repo.read(head)
+        version = (read or self.repo.read)(head)
         self.store.check_projection(session, version, row)
         if self.repo.head() != head:
             raise SnapshotChanged("Managed version changed during the read; retry")
@@ -154,46 +160,54 @@ class PublicationService:
             self.store.check_projection(session, version, session.get(CognitionVersion, version_ref))
             if version_ref == version_id:
                 return version
-        raise PublicationError("Version is not on the managed ancestry")
+        raise PublicationNotFound("Version is not on the managed ancestry")
 
     def historical_snapshot(self, version_id: str):
-        """Read a validated historical snapshot without moving the active ref."""
+        """Pin a formal ancestor or the verified pending version for read-only evaluation."""
         try:
             selected = str(UUID(version_id))
         except (ValueError, AttributeError, TypeError):
             raise PublicationError("A full managed version UUID is required") from None
         with self.store.tx() as session:
-            current = self._current(session)
-            pinned = self._ancestor(selected, current, session)
-            if self.repo.head() != current.commit:
-                raise PublicationError("Managed version changed during the read; retry")
+            current = self._current(session, allow_empty=True)
+            if self.store.pointers(session).pending_version_id == selected:
+                pinned = self._pending(session)
+            elif current:
+                pinned = self._ancestor(selected, current, session)
+            else:
+                raise PublicationNotFound("No formal version")
+            if self.repo.head() != (current.commit if current else None):
+                raise SnapshotChanged("Managed version changed during the read; retry")
             return pinned.snapshot()
 
     def versions(self, limit: int = 20) -> list[dict]:
         if not 1 <= limit <= 50:
             raise PublicationError("limit must be between 1 and 50")
         with self.store.tx() as session:
-            current = self._current(session)
+            read = self.repo.reader()
+            current = self._current(session, allow_empty=True, read=read)
+            pointers = self.store.pointers(session)
             rows = session.scalars(
                 select(CognitionVersion).order_by(CognitionVersion.version_number.desc()).limit(limit),
             )
             result = []
             for row in rows:
-                version = self.repo.read(row.git_commit)
+                version = read(row.git_commit)
                 self.store.check_projection(session, version, row)
-                result.append(version_metadata(version))
-            if self.repo.head() != current.commit:
-                raise PublicationError("Managed version changed during the read; retry")
+                result.append({**version_metadata(version), "state": self._version_state(session, pointers, row.id)})
+            if self.repo.head() != (current.commit if current else None):
+                raise SnapshotChanged("Managed version changed during the read; retry")
             return result
 
     def detail(self, version_id: str, *, local: bool = False) -> dict:
         with self.store.tx() as session:
-            current = self._current(session)
-            version = self._ancestor(version_id, current, session)
+            current = self._current(session, allow_empty=True)
+            version = self._verified_version(session, version_id)
             event = session.scalar(select(PublicationEvent).where(
                 PublicationEvent.operation_id == str(version.manifest.operation_id),
             ))
-            result = {**version_metadata(version), "active": version.commit == current.commit,
+            result = {**version_metadata(version), "active": current is not None and version.commit == current.commit,
+                      "state": self._version_state(session, self.store.pointers(session), version_id),
                       "event_id": event.id, "review_event_id": event.review_event_id,
                       "active_rule_refs": [ref.model_dump(mode="json", exclude={"start", "end"})
                                            for ref in version.manifest.active_rule_refs[:50]],
@@ -211,7 +225,8 @@ class PublicationService:
             raise PublicationError("Bootstrap requires an existing separate legacy Skill file")
         with self.store.tx(connection) as session:
             if self._current(session, allow_empty=True) is not None:
-                raise PublicationError("Managed cognition has already been initialized")
+                raise PublicationConflict("Managed cognition has already been initialized")
+            number = self.store.next_number(session)
         try:
             with source.open("rb") as file:
                 raw = file.read(MAX_SKILL_BYTES + 1)
@@ -223,7 +238,7 @@ class PublicationService:
             raise PublicationError("Bootstrap source is not a valid bounded Skill") from None
         if not snapshot.matches_git_commit or snapshot.content_sha256 != digest(raw):
             raise PublicationError("Bootstrap requires a committed and unchanged legacy Skill")
-        return Plan("bootstrap", raw, source_path=str(source), source_git_commit=snapshot.git_commit)
+        return Plan("bootstrap", raw, version_number=number, source_path=str(source), source_git_commit=snapshot.git_commit)
 
     def preview(self, proposal_id: str, *, connection=None) -> Plan:
         with self.store.tx(connection) as session:
@@ -232,7 +247,8 @@ class PublicationService:
             raw, refs = apply_rule(baseline, proposal_id=proposal_id, candidate=proposal.content)
             return Plan(
                 "publish", raw, baseline.raw, baseline.commit, str(baseline.manifest.version_id),
-                baseline.manifest.version_number + 1, tuple(refs), proposal_id, signature, review.id,
+                self.store.next_number(session), tuple(refs), proposal_id, signature, review.id,
+                current_number=baseline.manifest.version_number,
                 review_metadata={name: proposal.content.get(name)
                                  for name in ("conditions", "rationale", "uncertainties")},
             )
@@ -242,10 +258,11 @@ class PublicationService:
             current = self._current(session)
             target = self._ancestor(version_id, current, session)
             if current.commit == target.commit:
-                raise PublicationError("Rollback target is already active")
+                raise PublicationConflict("Rollback target is already active")
             return Plan(
                 "rollback", target.raw, current.raw, current.commit, str(current.manifest.version_id),
-                current.manifest.version_number + 1, tuple(target.manifest.active_rule_refs),
+                self.store.next_number(session), tuple(target.manifest.active_rule_refs),
+                current_number=current.manifest.version_number,
                 rollback_version_id=version_id,
             )
 
@@ -267,13 +284,13 @@ class PublicationService:
                 if prior is not None and prior.state == "finalized":
                     version = self.repo.read(prior.new_git_commit)
                     self.store.check_projection(session, version, session.get(CognitionVersion, str(version.manifest.version_id)))
-                    return version_metadata(version)
+                    return self._published(version)
             plan = self._regenerate(confirmation, connection)
             if plan.fingerprint != confirmation.fingerprint:
-                raise PublicationError("Publication changed after confirmation; preview it again")
+                raise PublicationConflict("Publication changed after confirmation; preview it again")
             with self.store.tx(connection) as session:
-                if self.store.active(session) is not None:
-                    raise PublicationError("recovery_required: an earlier operation is incomplete")
+                if self.store.active(session) is not None or self.store.switching(session) is not None:
+                    raise RecoveryRequired("recovery_required: an earlier operation is incomplete")
                 op = session.scalar(select(PublicationOperation).where(
                     PublicationOperation.idempotency_key == plan.fingerprint,
                 ))
@@ -307,44 +324,27 @@ class PublicationService:
             with self.store.tx(connection) as session:
                 op = session.get(PublicationOperation, operation_id)
                 if op.new_git_commit is not None and op.new_git_commit != version.commit:
-                    raise PublicationError("recovery_required: rebuilt commit differs from the prepared commit")
+                    raise RecoveryRequired("recovery_required: rebuilt commit differs from the prepared commit")
                 op.new_git_commit = version.commit
-            try:
-                self.repo.advance(version.commit, plan.expected_commit)
-            except PublicationError:
-                actual = self.repo.head()
-                with self.store.tx(connection) as session:
-                    op = session.get(PublicationOperation, operation_id)
-                    if actual == plan.expected_commit:
-                        self.store.update_state(op, "conflict", "git_ref_not_updated")
-                    else:
-                        self.store.update_state(op, "recovery_required", "git_cas_conflict")
-                raise PublicationError("Git compare-and-swap failed; run doctor") from None
+                op.updated_at = utc_now()
             with self.store.tx(connection) as session:
-                self.store.update_state(session.get(PublicationOperation, operation_id), "ref_updated")
-            with self.store.tx(connection) as session:
+                if self.repo.head() != plan.expected_commit:
+                    raise RecoveryRequired("Publication baseline changed during build")
                 self.store.finalize(session, session.get(PublicationOperation, operation_id), version)
-            if self.current(connection=connection).commit != version.commit:
-                raise PublicationError("recovery_required: unable to verify the published version")
-            return version_metadata(version)
+                return self._published(version)
+
+    @staticmethod
+    def _published(version):
+        # Original publication receipt remains stable after later activation or withdrawal.
+        return {**version_metadata(version), "state": "published_pending_activation",
+                "active_version_id": as_id(version.manifest.parent_version_id),
+                "pending_version_id": str(version.manifest.version_id)}
 
     @staticmethod
     def _validate_reason(reason: str) -> None:
         from app.evolution.service import safe_text
         if not 1 <= len(reason.strip()) <= 1000 or safe_text(reason.strip(), 1000) != reason.strip():
             raise PublicationError("A safe review reason of 1–1000 characters is required")
-
-    def operation_info(self, operation_id: str) -> dict:
-        with self.store.tx() as session:
-            operation = session.get(PublicationOperation, operation_id)
-            if operation is None:
-                raise PublicationError("Publication operation not found")
-            return {
-                "operation_id": operation_id, "plan_digest": operation.plan_digest, "state": operation.state,
-                "expected_git_commit": operation.expected_git_commit, "new_git_commit": operation.new_git_commit,
-                "operation_type": operation.manifest["operation_type"], "error_code": operation.error_code,
-                "head": self.repo.head(permit_missing=True),
-            }
 
     def publication_receipt(self, plan_digest: str) -> dict | None:
         with self.store.tx() as session:
@@ -355,126 +355,51 @@ class PublicationService:
                 return None
             result = {"operation_id": operation.id, "state": operation.state, "error_code": operation.error_code}
             if operation.state == "finalized":
-                current = self._current(session)
-                version = self._ancestor(operation.manifest["version_id"], current, session)
-                result["version"] = version_metadata(version)
+                version = self._verified_version(session, operation.manifest["version_id"])
+                published = self._published(version)
+                result.update(published, version=version_metadata(version))
             return result
 
-    def recovery_preview(self, operation_id: str) -> dict:
-        with self.store.tx() as session:
-            self.store.ensure_ready(session)
-            op = session.get(PublicationOperation, operation_id)
-            if op is None or op.manifest["operation_type"] != "publish":
-                raise PublicationError("Publication operation not found")
-            head = self.repo.head(permit_missing=True)
-            return {
-                "operation_id": op.id, "plan_digest": op.plan_digest, "head": head, "state": op.state,
-                "expected_git_commit": op.expected_git_commit, "new_git_commit": op.new_git_commit,
-                "version_number": op.manifest["version_number"],
-                "recovery_action": self._recovery_action(session, op, head),
-            }
-
-    def _recovery_action(self, session, op, head):
-        if op.active_slot is None:
-            return "closed"
-        previous = self.store.latest(session)
-        if (previous.git_commit if previous else None) != op.expected_git_commit:
-            return "blocked"
-        if head == op.expected_git_commit:
-            if previous is not None:
-                self.store.check_projection(session, self.repo.read(head), previous)
-            return "cancel"
-        if head is None or head != op.new_git_commit:
-            return "blocked"
-        version = self.repo.read(head)
-        if (str(version.manifest.operation_id) != op.id or op.manifest != version.manifest.model_dump(mode="json")
-                or version.manifest.parent_git_commit != op.expected_git_commit):
-            return "blocked"
-        if previous is not None:
-            self.store.check_projection(session, self.repo.read(previous.git_commit), previous)
-        return "finalize"
+    def backup_inventory(self):
+        with self.store.lock() as connection, self.store.tx(connection) as session:
+            self._current(session, allow_empty=True)
+            self._pending(session)
+            pointers = self.store.pointers(session)
+            entries = []
+            for row in session.scalars(select(CognitionVersion).order_by(CognitionVersion.version_number)):
+                version = self.repo.read(row.git_commit)
+                self.store.check_projection(session, version, row)
+                entries.append((row.id, row.git_commit, row.manifest_sha256,
+                                self._version_state(session, pointers, row.id)))
+            return {"active_version_id": pointers.active_version_id,
+                    "pending_version_id": pointers.pending_version_id,
+                    "version_count": len(entries), "ledger_sha256": digest(canonical(entries))}
 
     def doctor(self) -> dict:
         try:
             with self.store.tx() as session:
                 self.store.ensure_ready(session)
-                active = self.store.active(session)
+                active = self.store.active(session) or self.store.switching(session)
                 if active:
                     try:
                         actual = self.repo.head(permit_missing=True)
                     except PublicationError:
                         actual = None
                     return {"status": "recovery_required", "operation_id": active.id, "actual_git_commit": actual,
-                            "state": active.state, "error_code": active.error_code,
+                            "state": active.state, "error_code": getattr(active, "error_code", None),
                             "expected_git_commit": active.expected_git_commit, "new_git_commit": active.new_git_commit}
                 current = self._current(session, allow_empty=True)
+                pending = self._pending(session)
+                info = {"pending_version_id": str(pending.manifest.version_id) if pending else None,
+                        "pending_git_commit": pending.commit if pending else None}
                 if current is None:
-                    return {"status": "uninitialized"}
+                    return {"status": "uninitialized", **info}
                 count = 0
                 for version in self.repo.chain(current.commit):
                     self.store.check_projection(session, version, session.get(CognitionVersion, str(version.manifest.version_id)))
                     count += 1
                 if self.repo.head() != current.commit:
-                    raise PublicationError("Managed version changed during doctor; retry")
-                return {"status": "ok", "versions_verified": count, **version_metadata(current)}
+                    raise SnapshotChanged("Managed version changed during doctor; retry")
+                return {"status": "ok", "versions_verified": count, **info, **version_metadata(current)}
         except PublicationError as error:
             return {"status": "recovery_required", "message": str(error)}
-
-    def recover(self, operation_id: str, expected: dict, reason: str) -> dict:
-        self._validate_reason(reason)
-        with self.store.lock() as connection:
-            reconciliation_started = False
-            try:
-                with self.store.tx(connection) as session:
-                    op = session.get(PublicationOperation, operation_id)
-                    if op is None:
-                        raise PublicationError("Publication operation not found")
-                    head = self.repo.head(permit_missing=True)
-                    if op.plan_digest != expected["plan_digest"]:
-                        raise PublicationError("Recovery plan changed; review it again")
-                    if op.state == "finalized":
-                        for version in self.repo.chain(head) if head else ():
-                            self.store.check_projection(
-                                session, version, session.get(CognitionVersion, str(version.manifest.version_id)),
-                            )
-                            if version.commit == op.new_git_commit:
-                                return {"state": "finalized", **version_metadata(version)}
-                        raise PublicationError("recovery_required: finalized version is no longer an ancestor")
-                    if head != expected["head"] or op.state != expected["state"]:
-                        raise PublicationError("Recovery plan changed; review it again")
-                    if "recovery_action" in expected:
-                        action = self._recovery_action(session, op, head)
-                        if action not in ("cancel", "finalize") or action != expected["recovery_action"]:
-                            raise PublicationError("Recovery plan changed; review it again")
-                    if op.active_slot is None:
-                        return {"operation_id": operation_id, "state": op.state}
-                    reconciliation_started = True
-                    if head == op.expected_git_commit:
-                        row = self.store.latest(session)
-                        if head is not None:
-                            self.store.check_projection(session, self.repo.read(head), row)
-                        elif row is not None:
-                            raise PublicationError("recovery_required: an unexpected database predecessor exists")
-                        self.store.update_state(op, "cancelled", "owner_cancelled_before_ref_update")
-                        op.recovery_reason, op.recovered_at = reason, utc_now()
-                        return {"operation_id": operation_id, "state": "cancelled"}
-                    for version in self.repo.chain(head) if head else ():
-                        if str(version.manifest.operation_id) == operation_id:
-                            if self.repo.head() != head:
-                                raise PublicationError("recovery_required: managed ref changed during recovery")
-                            self.store.finalize(session, op, version)
-                            op.recovery_reason, op.recovered_at = reason, utc_now()
-                            return {"state": "finalized", **version_metadata(version)}
-                        self.store.check_projection(
-                            session, version, session.get(CognitionVersion, str(version.manifest.version_id)),
-                        )
-                    raise PublicationError("recovery_required: managed ref does not contain the prepared operation")
-            except PublicationError as error:
-                if reconciliation_started or str(error).startswith("recovery_required:"):
-                    with self.store.tx(connection) as session:
-                        op = session.get(PublicationOperation, operation_id)
-                        if op is not None and op.active_slot:
-                            self.store.update_state(op, "recovery_required", "reconciliation_blocked")
-                if reconciliation_started and not str(error).startswith("recovery_required:"):
-                    raise PublicationError("recovery_required: prepared operation could not be reconciled") from None
-                raise

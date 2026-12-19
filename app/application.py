@@ -1,15 +1,17 @@
 """Shared application services for the trusted STDIO adapter and local workbench."""
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date
 
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 
 from app.agent import graph as agent_graph
-from app.agent.service import ChatModel, Mode, Request
-from app.cognition.publication import cognition_mode, configured_service, get_active_snapshot
-from app.cognition.service import PublicationError, search_sections
+from app.agent.service import ChatModel, Mode, Model, Request
+from app.cognition.publication import PublicationService, cognition_mode, configured_service, get_active_snapshot
+from app.cognition.service import PublicationError, SkillSnapshot, search_sections
 from app.context.models import ContextRequest
 from app.context.policy import ClientPolicy
 from app.context.service import ContextService
@@ -21,18 +23,19 @@ from app.evolution.service import (
     checked_id, current_snapshot, record_evolution_feedback, require_evolution, save_decision,
 )
 from app.evolution.store import EvolutionError, EvolutionStore, _time
+from app.knowledge.provider import KnowledgeProvider
 from app.knowledge.supermew import SuperMewProvider
 from app.memory.service import MemoryStore, configured_engine
 
 
 @dataclass(frozen=True)
 class Services:
-    engine_factory: object = configured_engine
-    snapshot_loader: object = get_active_snapshot
-    publication_factory: object = configured_service
-    model_factory: object = ChatModel.from_env
-    knowledge_factory: object = SuperMewProvider.from_env
-    decider: object = None
+    engine_factory: Callable[[], Engine] = configured_engine
+    snapshot_loader: Callable[[], SkillSnapshot] = get_active_snapshot
+    publication_factory: Callable[[], PublicationService] = configured_service
+    model_factory: Callable[[], Model] = ChatModel.from_env
+    knowledge_factory: Callable[[], KnowledgeProvider] = SuperMewProvider.from_env
+    decider: Callable[[Request, Model], Awaitable[dict]] | None = None
     evaluation_factory: object = None
 
     def evolution(self) -> EvolutionStore:
@@ -108,7 +111,13 @@ class Services:
         return {"provider": "supermew", "matches": [chunk.model_dump() for chunk in chunks]}
 
     async def predict(self, request: Request) -> dict:
-        return await (self.decider or agent_graph.decide)(request, self.model_factory())
+        model = self.model_factory()
+        if self.decider is not None:
+            return await self.decider(request, model)
+        return await agent_graph.decide(
+            request, model, snapshot_loader=self.snapshot_loader,
+            engine_factory=self.engine_factory, knowledge_factory=self.knowledge_factory,
+        )
 
     async def decision(self, question: str, keywords: list[str] | None, include_knowledge: bool,
                        mode: Mode, save_run: bool = False) -> dict:

@@ -65,7 +65,7 @@ def migrate(engine) -> None:
                         "cognition_schema_revision"}.issubset(tables):
                     raise WebError(503, "migration_required", "请先完成现有认知和评估数据库迁移。")
                 if any(bind.exec_driver_sql(statement).scalar() != 1 for statement in (
-                    "SELECT revision FROM cognition_schema_revision WHERE revision=1",
+                    "SELECT 1 FROM cognition_schema_revision WHERE revision=2",
                     "SELECT revision FROM evaluation_schema_revision WHERE revision=1",
                 )):
                     raise WebError(503, "migration_required", "现有数据库版本不符合要求。")

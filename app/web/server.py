@@ -21,7 +21,10 @@ from starlette.routing import Route
 
 from app.agent.service import InvalidModelAnswer, ModelReadTimeout, Request as DecisionRequest, model_read_timeout_seconds
 from app.application import services as default_services
-from app.cognition.service import PublicationError
+from app.cognition.errors import (
+    PublicationConflict, PublicationError, PublicationNotFound, PublicationUnavailable, RecoveryRequired, ReviewRequired,
+)
+from app.cognition.review import StaleBaseline
 from app.cognition.store import reviewed_data_digest
 from app.evaluation.models import EvaluationError, check_text
 from app.evolution.models import ProposalStatus
@@ -173,7 +176,21 @@ def domain_error(error):
         return WebError(503, "model_timeout", "模型响应超过读取时限。", retryable=True)
     if isinstance(error, ValidationError):
         return invalid()
-    if isinstance(error, (PublicationError, EvaluationError, EvolutionError, ValueError)):
+    if isinstance(error, PublicationNotFound):
+        return WebError(404, "not_found", "未找到指定记录。")
+    if isinstance(error, StaleBaseline):
+        return WebError(409, "stale_baseline", "认知基线已变化，请重新分析。")
+    if isinstance(error, ReviewRequired):
+        return WebError(409, "review_required", "候选内容或审批依据无效，请重新审核。")
+    if isinstance(error, PublicationConflict):
+        return WebError(409, "conflict", "记录或计划已变化，请刷新后重试。")
+    if isinstance(error, RecoveryRequired):
+        return WebError(503, "recovery_required", "受管认知需要核对。请打开发布恢复。")
+    if isinstance(error, PublicationUnavailable):
+        return WebError(503, "dependency_unavailable", "所需依赖暂不可用。", retryable=True)
+    if isinstance(error, PublicationError):
+        return WebError(503, "publication_error", "请检查认知发布配置与版本完整性。")
+    if isinstance(error, (EvaluationError, EvolutionError, ValueError)):
         message = str(error).casefold()
         if "not found" in message or "not on the managed ancestry" in message:
             return WebError(404, "not_found", "未找到指定记录。")
@@ -184,11 +201,9 @@ def domain_error(error):
         if any(word in message for word in ("already been", "only pending", "changed after", "review it again",
                                             "already running", "no longer matches")):
             return WebError(409, "conflict", "记录或计划已变化，请刷新后重试。")
-        if isinstance(error, PublicationError) and "recovery_required" in message:
-            return WebError(503, "recovery_required", "受管认知需要核对。请打开发布恢复。")
         if any(phrase in message for phrase in ("for snapshotting", "invalid evidence reference", "cited missing evidence")):
             return WebError(503, "model_invalid_output", "模型结果未通过证据校验。")
-        if isinstance(error, PublicationError) or any(word in message for word in (
+        if any(word in message for word in (
             "unavailable", "configuration", "migration", "failed", "configure",
         )):
             return WebError(503, "dependency_unavailable", "所需依赖暂不可用。", retryable=True)
@@ -218,8 +233,20 @@ async def until_disconnect(request, awaitable):
                 await task
 
 
-PUBLIC = {"/", "/static/workbench.css", "/static/workbench.js", "/static/favicon.svg", "/health/live",
-          "/api/v1/auth/challenge", "/api/v1/auth/login"}
+STATIC_FILES = {
+    "/": ("index.html", "text/html"),
+    "/static/workbench.css": ("workbench.css", "text/css"),
+    "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    **{f"/static/{name}.js": (f"{name}.js", "text/javascript") for name in (
+        "workbench", "api", "ui", "decisions", "governance", "evaluation",
+    )},
+}
+PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
+
+
+async def static_asset(request):
+    filename, media_type = STATIC_FILES[request.url.path]
+    return FileResponse(STATIC / filename, media_type=media_type)
 
 
 class Boundary(BaseHTTPMiddleware):
@@ -277,18 +304,6 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         for draft_id, draft in tuple(drafts.items()):
             if draft.owner == owner:
                 drafts.pop(draft_id)
-
-    async def shell(_request):
-        return FileResponse(STATIC / "index.html", media_type="text/html")
-
-    async def css(_request):
-        return FileResponse(STATIC / "workbench.css", media_type="text/css")
-
-    async def javascript(_request):
-        return FileResponse(STATIC / "workbench.js", media_type="text/javascript")
-
-    async def favicon(_request):
-        return FileResponse(STATIC / "favicon.svg", media_type="image/svg+xml")
 
     async def live(_request):
         return output({"status": "ok"})
@@ -502,9 +517,8 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         return output(await asyncio.to_thread(services.compare_evaluation_runs,
                                               identifier(parameter(request, "a")), identifier(parameter(request, "b"))))
 
-    routes = [Route(path, endpoint, methods=[method]) for method, path, endpoint in (
-        ("GET", "/", shell), ("GET", "/static/workbench.css", css), ("GET", "/static/workbench.js", javascript),
-        ("GET", "/static/favicon.svg", favicon),
+    routes = [Route(path, static_asset, methods=["GET"]) for path in STATIC_FILES]
+    routes.extend(Route(path, endpoint, methods=[method]) for method, path, endpoint in (
         ("GET", "/health/live", live), ("GET", "/health/ready", ready),
         ("GET", "/api/v1/auth/challenge", challenge), ("POST", "/api/v1/auth/login", login),
         ("GET", "/api/v1/auth/session", session), ("POST", "/api/v1/auth/logout", logout),
@@ -520,7 +534,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("GET", "/api/v1/cognition/proposals/{id}/preview", preview),
         ("GET", "/api/v1/evaluation/runs", evaluations), ("GET", "/api/v1/evaluation/runs/{id}/report", report),
         ("GET", "/api/v1/evaluation/compare", compare),
-    )]
+    ))
     extra_routes, lifespan = governance_routes(services, security)
     app = Starlette(debug=False, routes=routes + extra_routes, lifespan=lifespan,
                     exception_handlers={HTTPException: http_error})

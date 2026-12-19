@@ -299,8 +299,14 @@ def assert_proxy_cookie(response, name, path, max_age):
 def test_proxy_authentication_and_cookie_lifecycle(proxy_web):
     client, _, model, now = proxy_web
     assert client.get("/").status_code == 200
-    for path in ("workbench.js", "workbench.css", "favicon.svg"):
-        assert client.get(f"/static/{path}").status_code == 200
+    for path in ("workbench.js", "api.js", "ui.js", "decisions.js", "governance.js", "evaluation.js",
+                 "workbench.css", "favicon.svg"):
+        asset = client.get(f"/static/{path}")
+        assert asset.status_code == 200
+        if path.endswith(".js"):
+            assert asset.headers["content-type"].startswith("text/javascript")
+            assert "script-src 'self'" in asset.headers["content-security-policy"]
+    assert client.get("/static/server.py").status_code == 401
     for path in ("/api/v1/auth/session", "/api/v1/cognition/current", "/api/v1/decisions"):
         assert client.get(path).status_code == 401
     challenge_name, session_name = "__Secure-dcos_challenge", "__Secure-dcos_session"
@@ -641,3 +647,24 @@ def test_save_generated_decision_without_regenerating(web):
     assert feedback.json()["details"]["run_id"] == record["run_id"]
     now[0] = 31
     assert client.post(path, json={"authorize_save": True}, headers=headers).status_code == 401
+
+
+def test_publication_errors_ignore_message_text():
+    from app.cognition.errors import (
+        PublicationConflict, PublicationError, PublicationNotFound, PublicationUnavailable,
+        RecoveryRequired, ReviewRequired,
+    )
+    from app.web.server import domain_error
+
+    for error, status, code, retry in (
+        (ReviewRequired, 409, "review_required", False),
+        (PublicationConflict, 409, "conflict", False),
+        (RecoveryRequired, 503, "recovery_required", False),
+        (PublicationNotFound, 404, "not_found", False),
+        (PublicationUnavailable, 503, "dependency_unavailable", True),
+        (PublicationError, 503, "publication_error", False),
+    ):
+        for message in ("not found disabled baseline failed", "文案已变化"):
+            result = domain_error(error(message))
+            assert (result.status, result.code, result.retryable) == (status, code, retry)
+            assert message not in result.message

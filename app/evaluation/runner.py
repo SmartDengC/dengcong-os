@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.agent.graph import build_graph
-from app.agent.service import ChatModel, Evidence, Model, Request, SourceResult, cognition
+from app.agent.service import ChatModel, Model, Request, SourceResult, cognition
 from app.cognition.publication import load_evaluation_snapshot
 from app.cognition.service import PublicationError, SkillSnapshot
 from app.evaluation.dataset import (
@@ -23,6 +23,7 @@ from app.evaluation.models import (
     Label, Prediction, Result, Run, check_text, check_untrusted, fingerprint, identifier, iso, uid, utcnow,
 )
 from app.evaluation.store import EvaluationStore, reason_text
+from app.retrieval.evidence import Evidence
 
 PROMPT_VERSION = "twin-blind-v1"
 MAX_CALLS = 300

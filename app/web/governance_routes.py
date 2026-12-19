@@ -31,7 +31,7 @@ class Analyse(Body):
 
 class VerifyGovernance(Body):
     token: Annotated[str, StringConstraints(min_length=1, max_length=128)]
-    action: Literal["review", "publish", "recover"]
+    action: Literal["review", "publish", "recover", "activate", "withdraw"]
     target: UUID | None = None
     digest: Digest | None = None
 
@@ -172,8 +172,14 @@ def governance_routes(services, security):
         value = await asyncio.to_thread(lambda: services.publication_factory().doctor())
         return output({key: value[key] for key in (
             "status", "operation_id", "state", "error_code", "actual_git_commit", "expected_git_commit",
-            "new_git_commit", "version_id", "version_number",
+            "new_git_commit", "version_id", "version_number", "pending_version_id", "pending_git_commit",
         ) if key in value})
+
+    async def transition_preview(request):
+        security.require_governance()
+        key = identifier(request.path_params["id"])
+        action = "activate" if request.url.path.endswith("/activation-plan") else "withdraw"
+        return output(await asyncio.to_thread(lambda: services.publication_factory().transition_plan(action, key)))
 
     async def recovery_preview(request):
         key = identifier(request.path_params["id"])
@@ -198,7 +204,10 @@ def governance_routes(services, security):
         service = await asyncio.to_thread(services.publication_factory)
         if action == "publish":
             plan = await asyncio.to_thread(service.preview, key)
-            fingerprint, text = plan.fingerprint, f"发布到 v{plan.version_number}"
+            fingerprint, text = plan.fingerprint, f"发布待生效版本 v{plan.version_number}"
+        elif action in ("activate", "withdraw"):
+            plan = await asyncio.to_thread(service.transition_plan, action, key)
+            fingerprint, text = plan["plan_digest"], plan["confirmation_text"]
         else:
             plan = await asyncio.to_thread(service.recovery_preview, key)
             if plan["recovery_action"] not in {"cancel", "finalize"}:
@@ -218,11 +227,14 @@ def governance_routes(services, security):
                 if action == "publish":
                     service.execute(plan, data.reason)
                     result = service.publication_receipt(fingerprint)
+                elif action in ("activate", "withdraw"):
+                    result = service.transition(action, key, fingerprint, data.reason,
+                                                request_id=request_id, actor="web_owner")
                 else:
                     result = service.recover(key, plan, data.reason)
-                    if result["state"] == "finalized":
+                    if result["state"] == "published_pending_activation":
                         version = {k: v for k, v in result.items() if k != "state"}
-                        result = {"state": "finalized", "version": version, "operation_id": key}
+                        result = {**result, "version": version, "operation_id": key}
             except Exception as error:
                 failure = domain_error(error)
                 try:
@@ -232,7 +244,7 @@ def governance_routes(services, security):
                     raise failure from None
                 if observed["state"] in {"prepared", "ref_updated", "recovery_required"}:
                     return {**observed, "state": "recovery_required"}
-                if observed["state"] in {"finalized", "cancelled"}:
+                if observed["state"] in {"finalized", "cancelled", "activated", "withdrawn", "published_pending_activation"}:
                     return journal.complete(request_id, observed["result"])
                 journal.complete(request_id, {"state": "failed", "error_code": failure.code})
                 raise failure from None
@@ -242,6 +254,12 @@ def governance_routes(services, security):
 
     async def publish(request):
         return await write(request, "publish")
+
+    async def activate(request):
+        return await write(request, "activate")
+
+    async def withdraw(request):
+        return await write(request, "withdraw")
 
     async def recover(request):
         return await write(request, "recover")
@@ -256,6 +274,10 @@ def governance_routes(services, security):
         ("GET", "/cognition/proposals/{id}/publication-plan", publication_preview),
         ("POST", "/cognition/proposals/{id}/publish", publish),
         ("GET", "/cognition/publications", publications),
+        ("GET", "/cognition/versions/{id}/activation-plan", transition_preview),
+        ("GET", "/cognition/versions/{id}/withdrawal-plan", transition_preview),
+        ("POST", "/cognition/versions/{id}/activate", activate),
+        ("POST", "/cognition/versions/{id}/withdraw", withdraw),
         ("GET", "/cognition/publications/{id}/recovery-plan", recovery_preview),
         ("POST", "/cognition/publications/{id}/recover", recover),
         ("GET", "/governance/operations/{id}", receipt),

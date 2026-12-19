@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 from uuid import uuid4
 
-from sqlalchemy import JSON, Date, DateTime, String, Text, create_engine, or_, select
+from sqlalchemy import JSON, Date, DateTime, String, Text, bindparam, create_engine, func, literal, or_, select, union_all
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -112,6 +112,43 @@ class MemoryStore:
                                        Memory.body.icontains(query, autoescape=True)))
         if kind:
             stmt = stmt.where(Memory.kind == kind)
-        stmt = stmt.order_by(Memory.occurred_on.desc(), Memory.created_at.desc(), Memory.id).limit(limit)
+        stmt = stmt.order_by(*_ORDER).limit(limit)
         with Session(self.engine) as session:
             return [serialize(row) for row in session.scalars(stmt)]
+
+    def search_groups(self, groups: list[tuple[str, str]], limit: int) -> list[dict]:
+        """Retrieve ordered evidence groups without caching queries or personal data."""
+        if not groups:
+            return []
+        if len(groups) > 16 or not 1 <= limit <= 20:
+            raise ValueError("Invalid group count or evidence limit")
+        params = {"per_group": limit}
+        for index, (term, kind) in enumerate(groups):
+            if kind not in ("decision", "experience"):
+                raise ValueError("Invalid evidence kind")
+            # Match icontains(autoescape=True) when binding values after compilation.
+            term = _clean(term, "query", 250)
+            params[f"term_{index}"] = term.replace("/", "//").replace("%", "/%").replace("_", "/_")
+            params[f"kind_{index}"] = kind
+        with Session(self.engine) as session:
+            return [serialize(row) for row in session.scalars(_group_query(len(groups)), params)]
+
+
+_ORDER = (Memory.occurred_on.desc(), Memory.created_at.desc(), Memory.id)
+
+
+@lru_cache(maxsize=16)
+def _group_query(count: int):
+    """Cache only the parameterized SQL shape. Limit IDs before loading full bodies."""
+    branches = []
+    for index in range(count):
+        term = bindparam(f"term_{index}")
+        matches = or_(Memory.title.icontains(term, escape="/"), Memory.body.icontains(term, escape="/"))
+        # SQLite requires a subquery around each ordered and limited UNION branch.
+        hits = (select(Memory.id).where(Memory.kind == bindparam(f"kind_{index}"), matches)
+                .order_by(*_ORDER).limit(bindparam("per_group")).subquery())
+        branches.append(select(literal(index).label("position"), hits.c.id))
+    groups = union_all(*branches).subquery()
+    first = (select(groups.c.id, func.min(groups.c.position).label("position"))
+             .group_by(groups.c.id).subquery())
+    return select(Memory).join(first, Memory.id == first.c.id).order_by(first.c.position, *_ORDER)

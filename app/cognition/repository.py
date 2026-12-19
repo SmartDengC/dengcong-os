@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -14,6 +15,7 @@ from uuid import UUID
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from app.cognition.errors import PublicationUnavailable
 from app.cognition.service import PublicationError, SkillSnapshot, parse_skill_bytes, skill_layout
 
 ACTIVE_REF = "refs/heads/cognition-active"
@@ -126,7 +128,7 @@ class GitRepository:
                 env=env, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
-            raise PublicationError("Git operation unavailable") from None
+            raise PublicationUnavailable("Git operation unavailable") from None
         if completed.returncode:
             if optional and completed.returncode == 1:
                 return None
@@ -218,7 +220,7 @@ class GitRepository:
         if (
             manifest.content_sha256 != digest(raw)
             or manifest.created_at.utcoffset() is None or manifest.created_at.utcoffset().total_seconds() != 0
-            or bootstrap != (manifest.version_number == 1) or bootstrap != (not parents)
+            or bootstrap != (not parents)
             or bootstrap != (manifest.parent_version_id is None)
             or any(publish != bool(value) for value in
                    (manifest.proposal_id, manifest.proposal_digest, manifest.review_event_id))
@@ -244,18 +246,28 @@ class GitRepository:
         return Version(oid, manifest, raw, digest(metadata))
 
     def read(self, oid: str) -> Version:
-        version = self._read_object(oid)
+        return self._read(oid, self._read_object)
+
+    def reader(self):
+        """One traversal only. Bound memory even when walking the entire ancestry."""
+        load = lru_cache(maxsize=4)(self._read_object)
+        return partial(self._read, load=load)
+
+    @staticmethod
+    def _read(oid, load) -> Version:
+        version = load(oid)
         if version.manifest.parent_git_commit is not None:
-            parent = self._read_object(version.manifest.parent_git_commit)
+            parent = load(version.manifest.parent_git_commit)
             if (parent.manifest.version_id != version.manifest.parent_version_id
-                    or parent.manifest.version_number + 1 != version.manifest.version_number):
+                    or parent.manifest.version_number >= version.manifest.version_number):
                 raise PublicationError("Managed version sequence is invalid")
         return version
 
     def chain(self, head: str):
+        read = self.reader()
         oid = head
         while oid:
-            version = self.read(oid)
+            version = read(oid)
             yield version
             oid = version.manifest.parent_git_commit
 

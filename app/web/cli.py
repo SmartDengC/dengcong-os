@@ -79,7 +79,7 @@ def main(argv=None):
                 raise ValueError("Invalid backup manifest") from None
             actual = backup_manifest()
             if not isinstance(evidence, dict) or any(evidence.get(key) != actual[key]
-                                                    for key in ("format", "version", "schema")):
+                                                    for key in ("format", "version", "schema", "inventory")):
                 raise ValueError("Restored database and Git do not match the backup manifest")
             _write({"verified": True, **actual})
     except (ValueError, PublicationError, WebError, SQLAlchemyError, EOFError, KeyboardInterrupt) as error:

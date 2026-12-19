@@ -13,6 +13,7 @@ from app.context.policy import COGNITION_READ, ClientPolicy
 from app.knowledge.provider import KnowledgeProvider
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.memory.service import MemoryStore
+from app.ops.performance import measure, timed
 
 _READ_SLOTS = BoundedSemaphore(8)
 
@@ -84,27 +85,30 @@ class ContextService:
         if status != "ok":
             return EvidenceResult(status=status)
         try:
-            async with asyncio.timeout(self.source_timeout):
-                if source == "memory":
-                    items = await _read(self._memory, terms, request.limit, full)
-                else:
-                    query = " ".join(request.keywords) if request.keywords else request.task
-                    chunks = await self.knowledge_factory().search(query, request.limit)
-                    items = retrieval.knowledge(chunks, terms, request.limit, full)
+            with measure("context." + source):
+                async with asyncio.timeout(self.source_timeout):
+                    if source == "memory":
+                        items = await _read(self._memory, terms, request.limit, full)
+                    else:
+                        query = " ".join(request.keywords) if request.keywords else request.task
+                        chunks = await self.knowledge_factory().search(query, request.limit)
+                        items = retrieval.knowledge(chunks, terms, request.limit, full)
             return EvidenceResult(status="ok" if items else "empty", items=items)
         except (KnowledgeUnavailable, OSError, SQLAlchemyError, TimeoutError, ValueError):
             return EvidenceResult(status="unavailable")
 
+    @timed("context")
     async def query(self, request: ContextRequest, client: ClientPolicy) -> ContextResult:
         self._authorize(client)
         terms = retrieval.query_terms(request)
         full = request.include_full_evidence and "evidence:full" in client.scopes
-        version, snapshot = await self._snapshot()
-        if snapshot is None:
-            cognition = EvidenceResult(status=version.status)
-        else:
-            items = retrieval.cognition(snapshot, terms, request.limit, full)
-            cognition = EvidenceResult(status="ok" if items else "empty", items=items)
+        with measure("context.cognition"):
+            version, snapshot = await self._snapshot()
+            if snapshot is None:
+                cognition = EvidenceResult(status=version.status)
+            else:
+                items = retrieval.cognition(snapshot, terms, request.limit, full)
+                cognition = EvidenceResult(status="ok" if items else "empty", items=items)
 
         memory, knowledge = await asyncio.gather(
             self._optional("memory", request.include_memory, client, request, terms, full),

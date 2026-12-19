@@ -29,7 +29,7 @@ def status(services=default_services) -> dict:
                 ("evaluation_schema", "evaluation_schema_revision"), ("web_schema", "web_schema_revision"),
             ):
                 revision = connection.exec_driver_sql(f"SELECT MAX(revision) FROM {table}").scalar() if table in tables else None
-                expected_revision = SCHEMA_REVISION if key == "web_schema" else 1
+                expected_revision = {"web_schema": SCHEMA_REVISION, "publication_schema": 2}.get(key, 1)
                 checks[key] = {"status": "ok" if revision == expected_revision else "unavailable", "revision": revision}
             pending = {
                 "evaluation": connection.scalar(select(func.count()).select_from(Run).where(
@@ -91,8 +91,11 @@ def backup_manifest(services=default_services) -> dict:
     if (not snapshot["ready"] or not snapshot["version"] or snapshot["version"]["source_mode"] != "managed"
             or pending != {"evaluation": 0, "web": 0}):
         raise ValueError("Require managed cognition, an initialized database, and no unresolved writes")
+    inventory = services.publication_factory().backup_inventory()
+    if inventory["active_version_id"] != snapshot["version"]["version_id"]:
+        raise ValueError("Cognition changed during backup")
     return {
-        "format": 1, "observed_at": snapshot["observed_at"],
+        "format": 2, "inventory": inventory, "observed_at": snapshot["observed_at"],
         "version": {field: snapshot["version"][field] for field in ("version_id", "git_commit", "content_sha256")},
         "schema": {name: snapshot["checks"][name]["revision"]
                    for name in ("publication_schema", "evaluation_schema", "web_schema")},

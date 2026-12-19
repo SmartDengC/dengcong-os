@@ -9,6 +9,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from sqlalchemy import create_engine, select
 
+from app.application import Services
 from app.evolution.models import DecisionRun
 from app.evolution.store import EvolutionStore
 from app.memory.service import MemoryStore
@@ -162,10 +163,7 @@ def _run_mock_server():
             "sources": SOURCES,
         }
 
-    with (
-        patch("app.agent.graph.decide", new=decide),
-        patch("app.agent.service.ChatModel.from_env", return_value=model),
-    ):
+    with patch("app.application.services", Services(decider=decide, model_factory=lambda: model)):
         from app.mcp_server import main
 
         main()
@@ -259,10 +257,7 @@ def _run_evolution_server():
             "mode": request.mode, "is_simulation": request.mode == "twin", "judgment": JUDGMENT, "sources": SOURCES,
         }
 
-    with (
-        patch("app.agent.graph.decide", new=decide),
-        patch("app.agent.service.ChatModel.from_env", return_value=Model()),
-    ):
+    with patch("app.application.services", Services(decider=decide, model_factory=lambda: Model())):
         from app.mcp_server import main
 
         main()

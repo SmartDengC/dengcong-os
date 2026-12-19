@@ -13,7 +13,8 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from app.cognition.repository import Manifest, Version, canonical, digest
+from app.cognition.errors import PublicationConflict, PublicationUnavailable, ReviewRequired
+from app.cognition.repository import GitRepository, Manifest, Version, canonical, digest
 from app.cognition.service import PublicationError, RecoveryRequired
 from app.evolution.models import CognitionProposal, CognitionReviewEvent
 from app.evolution.store import TRUSTED_REVIEWERS
@@ -88,6 +89,38 @@ class CognitionVersion(PublicationBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class CognitionState(PublicationBase):
+    __tablename__ = "cognition_state"
+    __table_args__ = (CheckConstraint("id = 1 AND active_version_id <> pending_version_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    active_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id))
+    pending_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id))
+    generation: Mapped[int] = mapped_column(default=1, nullable=False)
+    __mapper_args__ = {"version_id_col": generation}
+
+
+class StateOperation(PublicationBase):
+    __tablename__ = "cognition_state_operations"
+    __table_args__ = (
+        CheckConstraint("action IN ('activate','withdraw')"),
+        CheckConstraint("state IN ('prepared','activated','withdrawn','cancelled')"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    action: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(16))
+    version_id: Mapped[str] = mapped_column(ForeignKey(CognitionVersion.id))
+    expected_git_commit: Mapped[str | None] = mapped_column(String(40))
+    new_git_commit: Mapped[str] = mapped_column(String(40))
+    plan_digest: Mapped[str] = mapped_column(String(64))
+    actor: Mapped[str] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recovery_reason: Mapped[str | None] = mapped_column(String(1000))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PublicationEvent(PublicationBase):
     __tablename__ = "cognition_publication_events"
     __table_args__ = (UniqueConstraint("operation_id", "action"),)
@@ -123,11 +156,11 @@ def proposal_digest(row: CognitionProposal) -> str:
 def publication_approval(session: Session, proposal_id: str, baseline: Version):
     row = session.get(CognitionProposal, proposal_id)
     if row is None or row.status != "approved_pending_publication":
-        raise PublicationError("Proposal is not approved for publication")
+        raise ReviewRequired("Proposal is not approved for publication")
     if session.scalar(select(CognitionVersion.id).where(CognitionVersion.proposal_id == proposal_id)):
-        raise PublicationError("Proposal has already been published")
+        raise PublicationConflict("Proposal has already been published")
     if row.base_git_commit != baseline.commit or row.base_cognition_hash != baseline.manifest.content_sha256:
-        raise PublicationError("Proposal baseline changed; reanalysis and review are required")
+        raise PublicationConflict("Proposal baseline changed; reanalysis and review are required")
     reviews = session.execute(
         select(CognitionReviewEvent, ApprovalBinding).join(
             ApprovalBinding, ApprovalBinding.review_event_id == CognitionReviewEvent.id,
@@ -139,13 +172,13 @@ def publication_approval(session: Session, proposal_id: str, baseline: Version):
         )
     ).all()
     if len(reviews) != 1:
-        raise PublicationError("A new approval with a bound proposal digest is required")
+        raise ReviewRequired("A new approval with a bound proposal digest is required")
     review, binding = reviews[0]
     fingerprint = proposal_digest(row)
     if (binding.proposal_digest != fingerprint or binding.base_git_commit != baseline.commit
             or binding.base_content_sha256 != baseline.manifest.content_sha256
             or review.created_at != row.reviewed_at or not review.reason.strip()):
-        raise PublicationError("Proposal content or approval no longer matches the reviewed record")
+        raise ReviewRequired("Proposal content or approval no longer matches the reviewed record")
     return row, review, fingerprint
 
 
@@ -159,7 +192,7 @@ class PublicationStore:
             with Session(connection if connection is not None else self.engine) as session, session.begin():
                 yield session
         except SQLAlchemyError:
-            raise PublicationError("Publication database unavailable; check migration and connectivity") from None
+            raise PublicationUnavailable("Publication database unavailable; check migration and connectivity") from None
 
     @contextmanager
     def lock(self, *, advisory_key: int = ADVISORY_LOCK, file_suffix: str = "publication"):
@@ -171,7 +204,7 @@ class PublicationStore:
                     ).scalar_one()
                     connection.commit()
                     if not locked:
-                        raise PublicationError("A publication operation is already running")
+                        raise PublicationConflict("A publication operation is already running")
                     try:
                         yield connection
                     finally:
@@ -183,7 +216,7 @@ class PublicationStore:
                         except SQLAlchemyError:
                             connection.invalidate()
             except SQLAlchemyError:
-                raise PublicationError("Publication database coordination unavailable") from None
+                raise PublicationUnavailable("Publication database coordination unavailable") from None
         elif self.engine.dialect.name == "sqlite":
             database = self.engine.url.database
             if not database or database == ":memory:":
@@ -197,14 +230,14 @@ class PublicationStore:
                 try:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise PublicationError("A publication operation is already running") from None
+                    raise PublicationConflict("A publication operation is already running") from None
                 yield None
             finally:
                 os.close(descriptor)
         else:
             raise PublicationError("Unsupported publication database dialect")
 
-    def migrate(self, reason: str | None = None) -> None:
+    def migrate(self, reason: str | None = None, *, repo: GitRepository | None = None) -> None:
         with self.lock() as connection:
             try:
                 with (connection.begin() if connection is not None else self.engine.begin()) as transaction:
@@ -213,13 +246,18 @@ class PublicationStore:
                     if not {"personal_memory", "decision_runs", "cognition_proposals",
                             "cognition_review_events"}.issubset(tables):
                         raise PublicationError("Initialize V0.5 memory and evolution before V0.6")
-                    PublicationBase.metadata.create_all(bind)
-                    revisions = set(bind.execute(select(SchemaRevision.__table__.c.revision)).scalars())
-                    if revisions == {1}:
+                    revisions = (set(bind.execute(select(SchemaRevision.__table__.c.revision)).scalars())
+                                 if SchemaRevision.__tablename__ in tables else set())
+                    if revisions == {1, 2}:
+                        if not set(PublicationBase.metadata.tables) <= tables:
+                            raise RecoveryRequired("Missing managed state tables")
+                        if bind.execute(select(CognitionState.id)).scalar_one_or_none() != 1:
+                            raise RecoveryRequired("Missing managed state")
                         return
-                    if revisions:
+                    if revisions and revisions != {1}:
                         raise PublicationError("Unsupported publication schema revision")
-                    if bind.dialect.name == "postgresql":
+                    PublicationBase.metadata.create_all(bind)
+                    if not revisions and bind.dialect.name == "postgresql":
                         checks = inspect(bind).get_check_constraints("cognition_proposals")
                         legacy = [check for check in checks if "approved_pending_publication" in check["sqltext"]
                                   and "pending_review" in check["sqltext"]]
@@ -231,7 +269,27 @@ class PublicationStore:
                             "ALTER TABLE cognition_proposals ADD CONSTRAINT cognition_proposal_status_v06 "
                             "CHECK (status IN ('pending_review','approved_pending_publication','rejected','stale','published'))"
                         )
-                    bind.execute(SchemaRevision.__table__.insert().values(revision=1, applied_at=utc_now(), reason=reason))
+                    with Session(bind) as session:
+                        if self.active(session):
+                            raise RecoveryRequired("Resolve pending writes before migration")
+                        latest = self.latest(session)
+                        if latest and repo is None:
+                            raise RecoveryRequired("Migration requires the managed repository")
+                        if repo is not None:
+                            head = repo.head(permit_missing=True)
+                            if head != (latest.git_commit if latest else None):
+                                raise RecoveryRequired("Migration baseline mismatch")
+                            if head:
+                                for version in repo.chain(head):
+                                    self.check_projection(session, version, session.get(
+                                        CognitionVersion, str(version.manifest.version_id)))
+                                if repo.head() != head:
+                                    raise RecoveryRequired("Migration baseline changed")
+                        active_id = latest.id if latest else None
+                    bind.execute(CognitionState.__table__.insert().values(id=1, active_version_id=active_id))
+                    for revision in sorted({1, 2} - revisions):
+                        bind.execute(SchemaRevision.__table__.insert().values(
+                            revision=revision, applied_at=utc_now(), reason=reason))
             except SQLAlchemyError:
                 raise PublicationError("Publication migration failed; check backup and database permissions") from None
 
@@ -241,8 +299,8 @@ class PublicationStore:
 
     @staticmethod
     def ensure_ready(session: Session) -> None:
-        if session.get(SchemaRevision, 1) is None:
-            raise PublicationError("Run the V0.6 publication migration before using managed cognition")
+        if session.get(SchemaRevision, 2) is None:
+            raise PublicationError("Run the revision 2 publication migration before using managed cognition")
 
     @staticmethod
     def update_state(op: PublicationOperation, state: str, error: str | None = None) -> None:
@@ -253,6 +311,32 @@ class PublicationStore:
 
     def latest(self, session: Session) -> CognitionVersion | None:
         return session.scalar(select(CognitionVersion).order_by(CognitionVersion.version_number.desc()).limit(1))
+
+    @staticmethod
+    def pointers(session):
+        state = session.get(CognitionState, 1)
+        if state is None:
+            raise RecoveryRequired("Cognition state is missing")
+        return state
+
+    def formal(self, session):
+        key = self.pointers(session).active_version_id
+        if key is None:
+            return None
+        row = session.get(CognitionVersion, key)
+        if row is None:
+            raise RecoveryRequired("Missing active version")
+        return row
+
+    def next_number(self, session):
+        if self.pointers(session).pending_version_id:
+            raise PublicationConflict("Activate or withdraw the pending version first")
+        latest = self.latest(session)
+        return latest.version_number + 1 if latest else 1
+
+    @staticmethod
+    def switching(session):
+        return session.scalar(select(StateOperation).where(StateOperation.state == "prepared"))
 
     def check_projection(self, session: Session, version: Version, row: CognitionVersion | None) -> None:
         manifest = version.manifest
@@ -270,6 +354,22 @@ class PublicationStore:
             or operation.manifest != manifest.model_dump(mode="json")
         ):
             raise RecoveryRequired("recovery_required: Git and database versions disagree")
+        # A publication number can be skipped only by an explicitly withdrawn sibling.
+        parent = session.get(CognitionVersion, row.parent_version_id) if row.parent_version_id else None
+        if row.parent_version_id and (not parent or parent.git_commit != manifest.parent_git_commit):
+            raise RecoveryRequired("Missing publication parent")
+        previous_number = parent.version_number if parent else 0
+        gap = row.version_number - previous_number - 1
+        if gap:
+            skipped = session.scalars(select(CognitionVersion.id).where(
+                CognitionVersion.version_number > previous_number,
+                CognitionVersion.version_number < row.version_number,
+                CognitionVersion.parent_version_id == row.parent_version_id,
+                CognitionVersion.id.in_(select(StateOperation.version_id).where(
+                    StateOperation.action == "withdraw", StateOperation.state == "withdrawn")),
+            )).all()
+            if len(skipped) != gap:
+                raise RecoveryRequired("Unexplained publication sequence gap")
         event = session.scalar(select(PublicationEvent).where(
             PublicationEvent.operation_id == row.operation_id, PublicationEvent.action == row.operation_type,
         ))
@@ -283,17 +383,19 @@ class PublicationStore:
         if (str(manifest.operation_id) != op.id or op.manifest != manifest.model_dump(mode="json")
                 or op.new_git_commit != version.commit or op.expected_git_commit != manifest.parent_git_commit
                 or op.proposal_id != manifest.proposal_id):
-            raise PublicationError("recovery_required: Git version does not match the prepared operation")
+            raise RecoveryRequired("recovery_required: Git version does not match the prepared operation")
         version_id = str(manifest.version_id)
         existing = session.get(CognitionVersion, version_id)
         if op.state == "finalized":
             self.check_projection(session, version, existing)
             return
         if existing is not None:
-            raise PublicationError("recovery_required: prepared version already exists with an incomplete ledger")
-        previous = self.latest(session)
+            raise RecoveryRequired("recovery_required: prepared version already exists with an incomplete ledger")
+        previous = self.formal(session)
+        if manifest.version_number != self.next_number(session):
+            raise RecoveryRequired("Unexpected publication sequence")
         if (previous.git_commit if previous else None) != op.expected_git_commit:
-            raise PublicationError("recovery_required: expected database predecessor is missing")
+            raise RecoveryRequired("recovery_required: expected database predecessor is missing")
         if manifest.proposal_id is not None:
             proposal = session.get(CognitionProposal, manifest.proposal_id)
             event = session.get(CognitionReviewEvent, manifest.review_event_id)
@@ -307,7 +409,7 @@ class PublicationStore:
                     or binding.base_git_commit != op.expected_git_commit
                     or previous is None or binding.base_content_sha256 != previous.content_sha256
                     or proposal_digest(proposal) != manifest.proposal_digest):
-                raise PublicationError("recovery_required: the reviewed proposal changed")
+                raise RecoveryRequired("recovery_required: the reviewed proposal changed")
             if session.bind.dialect.name == "postgresql":
                 proposal.status = "published"
         session.add(CognitionVersion(
@@ -324,6 +426,7 @@ class PublicationStore:
             review_event_id=manifest.review_event_id, actor=manifest.actor, reason=op.reason,
             created_at=utc_now(),
         ))
+        self.pointers(session).pending_version_id = version_id
         self.update_state(op, "finalized")
 
 

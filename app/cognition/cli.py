@@ -8,7 +8,7 @@ from uuid import UUID
 
 from app.cognition import export
 from app.cognition.patch import diff_text, terminal_text
-from app.cognition.publication import configured_service, configured_store, version_metadata
+from app.cognition.publication import configured_service, version_metadata
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
 
@@ -51,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     bootstrap.add_argument("--preview", action="store_true")
     versions = commands.add_parser("versions")
     versions.add_argument("--limit", type=int, default=20)
-    for name in ("show", "preview", "publish", "recover", "rollback-preview", "rollback"):
+    for name in ("show", "preview", "publish", "recover", "rollback-preview", "rollback",
+                 "activate-preview", "activate", "withdraw-preview", "withdraw"):
         commands.add_parser(name).add_argument("id", type=_identifier)
     for name in ("export-preview", "export"):
         command = commands.add_parser(name)
@@ -63,17 +64,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if action == "init":
             _gate()
-            store = configured_store()
-            value = {"schema_revision": 1, "database_dialect": store.engine.dialect.name}
+            service = configured_service()
+            store = service.store
+            value = {"schema_revision": 2, "database_dialect": store.engine.dialect.name}
             _print(value)
-            reason = _confirm("init", "1", digest(canonical(value)))
+            reason = _confirm("init", "2", digest(canonical(value)))
             from app.cognition.publication import PublicationService
 
             PublicationService._validate_reason(reason)
-            store.migrate(reason)
+            store.migrate(reason, repo=service.repo)
             _print({"initialized": True, **value})
             return 0
-        write = action in {"publish", "recover", "rollback"} or (action == "bootstrap" and not args.preview)
+        write = action in {"publish", "recover", "rollback", "activate", "withdraw"} or (action == "bootstrap" and not args.preview)
         if write:
             _gate()
         if action == "export":
@@ -89,6 +91,12 @@ def main(argv: list[str] | None = None) -> int:
             result = service.doctor()
             _print(result)
             return int(result["status"] == "recovery_required")
+        elif action in {"activate", "withdraw", "activate-preview", "withdraw-preview"}:
+            plan = service.transition_plan(action.removesuffix("-preview"), args.id)
+            _print(plan)
+            if write:
+                reason = _confirm(action, args.id, plan["plan_digest"])
+                _print(service.transition(action, args.id, plan["plan_digest"], reason))
         elif action == "recover":
             plan = service.operation_info(args.id)
             _print(plan)

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.cognition.patch import diff_text, terminal_text
 from app.cognition.repository import canonical, digest
+from app.cognition.review import managed_review
 from app.cognition.store import utc_now
 from app.evolution.service import _redact, safe_text
 from app.evolution.store import _time
@@ -40,8 +41,8 @@ def publication_plan(plan, offset, expected_digest):
     description = plan.description()
     description.pop("active_rule_refs")
     return {
-        **description, "current_version_number": plan.version_number - 1, "plan_digest": plan.fingerprint,
-        "confirmation_text": f"发布到 v{plan.version_number}", "diff": diff[offset:end],
+        **description, "current_version_number": plan.current_number, "plan_digest": plan.fingerprint,
+        "confirmation_text": f"发布待生效版本 v{plan.version_number}", "diff": diff[offset:end],
         "next_offset": end if end < len(diff) else None,
     }
 
@@ -106,9 +107,13 @@ class GovernanceJournal:
             observed = self.services.publication_factory().publication_receipt(fingerprint)
             if observed is not None:
                 result.update(state=observed["state"], result=observed)
+        if result["result"] is None and action in ("activate", "withdraw"):
+            observed = self.services.publication_factory().state_receipt(request_id)
+            if observed:
+                result.update(state=observed["state"], result=observed)
         if result["result"] is None and action == "recover":
             observed = self.services.publication_factory().operation_info(target)
-            if observed["state"] in {"finalized", "cancelled", "recovery_required"}:
+            if observed["state"] in {"finalized", "cancelled", "activated", "recovery_required"}:
                 result.update(state=observed["state"], result=observed)
         return result
 
@@ -137,21 +142,19 @@ class GovernanceJournal:
     def review(self, request_id, target, payload, verified_age):
         signature = self._signature("review", target, payload)
         publication = self.services.publication_factory()
-        with publication.store.lock() as connection, publication.store.tx(connection) as session:
+        with managed_review(publication) as review:
+            session = review.session
             require_schema(session)
             row = session.get(GovernanceOperation, request_id)
             if row is not None:
                 self._check(row, signature)
                 return self._view(row)
-            baseline = publication._current(session)
-            if str(baseline.manifest.version_id) != payload["baseline_version_id"]:
-                raise WebError(409, "stale_baseline", "认知基线已变化，请重新分析。")
+            proposal = review.record(
+                self.services.evolution(), target, payload["decision"], payload["reason"], payload["digest"],
+                web_baseline_id=payload["baseline_version_id"],
+            )
             row = self._record(request_id, "review", target, signature, payload, verified_age)
             session.add(row)
-            proposal = self.services.evolution().review(
-                target, payload["decision"], payload["reason"], current_cognition_hash=baseline.manifest.content_sha256,
-                current_git_commit=baseline.commit, reviewed_digest=payload["digest"], session=session, web_owner=True,
-            )
             row.result = {"state": proposal["status"], "proposal_id": target,
                           "review_event_id": proposal["review_event_id"]}
             row.finished_at = utc_now()

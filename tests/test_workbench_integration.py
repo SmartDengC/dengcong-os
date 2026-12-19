@@ -30,7 +30,7 @@ from app.web.operations import Journal, list_questions, migrate, pending, reconc
 from app.web.security import WebConfig
 from app.web.server import create_app
 from test_evaluation import MockModel, execute, freeze, make_case
-from test_publication import bootstrap, candidate, local_postgres, source_skill
+from test_publication import activate, bootstrap, candidate, local_postgres, source_skill
 from test_web import (
     ORIGIN, PROXY_HEADERS, PUBLIC_ORIGIN, TOKEN, MockDecider, MockKnowledge, auth_headers, decision, save_request,
 )
@@ -93,8 +93,8 @@ def test_web_and_stdio_share_decisions_and_managed_versions(tmp_path, monkeypatc
             entry = (
                 "import runpy,sys; from unittest.mock import patch; "
                 "mock=runpy.run_path(sys.argv[1])['MockDecider'](); "
-                "p=patch('app.agent.graph.decide', new=mock); p.start(); "
-                "m=patch('app.agent.service.ChatModel.from_env', return_value=object()); m.start(); "
+                "from app.application import Services; "
+                "p=patch('app.application.services', Services(decider=mock, model_factory=object)); p.start(); "
                 "from app.mcp_server import main; main()"
             )
             environment = {"DENGCONG_DATABASE_URL": engine.url.render_as_string(hide_password=False),
@@ -115,6 +115,7 @@ def test_web_and_stdio_share_decisions_and_managed_versions(tmp_path, monkeypatc
         asyncio.run(stdio())
         assert publication.current().commit == version.commit
         published = publication.execute(publication.preview(approved["proposal_id"]), "只在隔离测试中发布")
+        activate(publication, published)
         assert client.get("/api/v1/cognition/current").json()["git_commit"] == published["git_commit"]
     engine.dispose()
 
@@ -196,7 +197,9 @@ def test_postgresql_workbench_migration_and_backup_restore(local_postgres, tmp_p
     assert journal.reserve(request_id, "decision", {"question": "opaque fixture"}) is None
     assert pending(engine)[0]["request_id"] == request_id
     assert reconcile(engine, request_id)["state"] == "failed" and pending(engine) == []
+    staged = publication.execute(publication.preview(proposal["proposal_id"]), "保留待生效版本验证备份")
     manifest = backup_manifest(application)
+    assert manifest["inventory"]["pending_version_id"] == staged["version_id"]
     archive = tmp_path / "isolated.dump"
     connection = ["--host", source_url.query["host"], "--port", source_url.query["port"],
                   "--username", source_url.username]
@@ -213,6 +216,7 @@ def test_postgresql_workbench_migration_and_backup_restore(local_postgres, tmp_p
     verify = backup_manifest(restored_services)
     assert verify["version"] == manifest["version"]
     assert verify["schema"] == manifest["schema"]
+    assert verify["inventory"] == manifest["inventory"]
     assert restored.current().raw == initial.raw
     assert restored_services.get_cognition_proposal(proposal["proposal_id"])["review_events"]
     assert restored_services.get_run(run_snapshot) == expected_run
@@ -302,7 +306,7 @@ def verify(client, headers, action, **binding):
 
 
 def confirm_payload(client, headers, action, key, plan):
-    fingerprint = plan["plan_digest" if action == "publish" else "recovery_digest"]
+    fingerprint = plan["recovery_digest" if action == "recover" else "plan_digest"]
     response = verify(client, headers, action, target=key, digest=fingerprint)
     assert response.status_code == 200, response.text
     return {
@@ -385,7 +389,7 @@ def test_web_governance_closed_loop(tmp_path, monkeypatch, request, backend, fau
             response = client.post(path + "/publish", headers=headers, json=confirm)
         assert response.status_code == 200, response.text
         if fault is None:
-            assert response.json()["state"] == "finalized"
+            assert response.json()["state"] == "published_pending_activation"
             assert client.post(path + "/publish", headers=headers, json=confirm).json() == response.json()
         else:
             assert response.json()["state"] == "recovery_required"
@@ -402,13 +406,33 @@ def test_web_governance_closed_loop(tmp_path, monkeypatch, request, backend, fau
                 assert recovered.json()["state"] == "cancelled"
                 assert publication.current().commit == initial.commit
                 retry = confirm_payload(client, headers, "publish", proposal_id, plan)
-                assert client.post(path + "/publish", headers=headers, json=retry).json()["state"] == "finalized"
+                assert client.post(path + "/publish", headers=headers, json=retry).json()["state"] == "published_pending_activation"
             else:
-                assert recovered.json()["state"] == "finalized"
+                assert recovered.json()["state"] == "published_pending_activation"
+        assert client.get("/api/v1/cognition/current").json()["version_number"] == 1
+        current_clock[0] += 61
+        vid = client.get("/api/v1/cognition/publications").json()["pending_version_id"]
+        endpoint = f"/api/v1/cognition/versions/{vid}"
+        intent = client.get(endpoint + "/activation-plan").json()
+        enable = confirm_payload(client, headers, "activate", vid, intent)
+        assert client.post(endpoint + "/activate", headers=headers, json={
+            **enable, "confirmation_token": confirm["confirmation_token"],
+        }).status_code == 403
+        enabled = client.post(endpoint + "/activate", headers=headers, json=enable)
+        assert enabled.json()["state"] == "activated", enabled.text
+        assert client.post(endpoint + "/activate", headers=headers, json=enable).json() == enabled.json()
         assert client.get("/api/v1/cognition/current").json()["version_number"] == 2
         assert client.get(path).json()["status"] == "published"
         assert client.post(path + "/publish", headers=headers,
                            json={**confirm, "request_id": str(uuid4())}).status_code == 409
+        if fault is None:
+            rollback = publication.execute(publication.rollback_plan(str(initial.manifest.version_id)), "测试撤销")
+            key = rollback["version_id"]
+            endpoint = f"/api/v1/cognition/versions/{key}"
+            intent = client.get(endpoint + "/withdrawal-plan").json()
+            cancel = confirm_payload(client, headers, "withdraw", key, intent)
+            assert client.post(endpoint + "/withdraw", headers=headers, json=cancel).json()["state"] == "withdrawn"
+            assert publication.current().manifest.version_number == 2
     engine.dispose()
 
 

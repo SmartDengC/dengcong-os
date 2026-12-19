@@ -6,7 +6,7 @@
 <title>DengCong OS · 个人工作台</title>
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="stylesheet" href="/static/workbench.css">
-<script src="/static/workbench.js" defer></script>
+<script type="module" src="/static/workbench.js"></script>
 </head>
 <body>
 <section id="login-view" class="login" aria-labelledby="login-title">
@@ -48,7 +48,7 @@
   <main>
     <header class="topbar">
       <div class="breadcrumb"><button id="menu" class="subtle menu" aria-controls="navigation" aria-expanded="false">菜单</button><span>工作台</span><span>/</span><strong id="crumb">概览</strong></div>
-      <div class="top-actions"><button id="theme" class="subtle" aria-pressed="false">深色</button><button id="logout" class="subtle">退出</button></div>
+      <div class="top-actions"><span id="logout-status" role="status"></span><button id="theme" class="subtle" aria-pressed="false">深色</button><button id="logout" class="subtle">退出</button></div>
     </header>
 
     <div class="content">
@@ -155,7 +155,7 @@
 
       <section id="view-evolution" data-page hidden>
         <div class="page-heading"><p class="eyebrow">EVOLUTION</p><h1>认知进化</h1>
-          <button id="recovery-open" type="button" class="subtle">发布恢复</button></div>
+          <button id="recovery-open" type="button" class="subtle">待生效版本与恢复</button></div>
         <div class="columns"><section class="panel"><h2>候选规则</h2>
           <label class="filter">状态<select id="proposal-filter"><option value="">全部</option><option>pending_review</option><option>approved_pending_publication</option><option>published</option><option>rejected</option><option>stale</option></select></label>
           <div id="proposal-list" class="list"></div></section>
@@ -207,7 +207,7 @@
         <div class="columns"><section class="panel"><div class="section-head"><h2>只读健康检查</h2><button id="refresh" class="subtle">刷新</button></div><div id="system-health"></div></section>
           <section class="panel"><h2>本地操作</h2><dl class="ops-list"><dt>启动与停止</dt><dd>在本人终端启动工作台，使用 Ctrl+C 停止。</dd>
             <dt>迁移与备份</dt><dd>在操作前停止写入，核对诊断结果。数据库迁移与恢复只通过本地运维流程执行。</dd>
-            <dt>认知治理</dt><dd>工作台支持审核、发布与发布恢复。回滚与导出使用运维命令。</dd></dl><div id="system-flags"></div></section></div>
+            <dt>认知治理</dt><dd>发布后需单独确认生效。可在“待生效版本与恢复”中生效、撤销或核对中断操作。回滚与导出使用运维命令。</dd></dl><div id="system-flags"></div></section></div>
       </section>
     </div>
     <footer class="footer">DengCong OS <span>·</span> 本地工作台</footer>

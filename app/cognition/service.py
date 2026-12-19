@@ -7,17 +7,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-
-class PublicationError(ValueError):
-    """Safe, actionable publication or managed cognition error."""
-
-
-class RecoveryRequired(PublicationError):
-    """The managed Git version and publication ledger cannot be reconciled by a reader."""
-
-
-class SnapshotChanged(PublicationError):
-    """The active reference moved while it was being verified."""
+from app.cognition.errors import PublicationError, RecoveryRequired, SnapshotChanged
 
 
 class SkillMetadata(BaseModel):

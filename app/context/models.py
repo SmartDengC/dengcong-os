@@ -2,9 +2,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.agent.service import Evidence
+from app.retrieval.evidence import Evidence, Source
 
-Source = Literal["cognition", "memory", "knowledge"]
 Status = Literal["ok", "empty", "skipped", "unauthorized", "unavailable", "recovery_required"]
 Task = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Keyword = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]

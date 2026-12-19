@@ -1,10 +1,11 @@
 import re
 
-from app.agent.service import Evidence
 from app.cognition.service import SkillSnapshot
-from app.context.models import ContextRequest, Source
+from app.context.models import ContextRequest
 from app.knowledge.provider import KnowledgeChunk
 from app.memory.service import MemoryStore
+from app.retrieval.evidence import Evidence, Source
+from app.retrieval.memory import search_candidates
 
 EXCERPT_CHARS = 500
 MAX_EVIDENCE_CHARS = 1800
@@ -55,12 +56,9 @@ def cognition(snapshot: SkillSnapshot, terms: list[str], limit: int, full: bool)
 
 
 def memory(store: MemoryStore, terms: list[str], limit: int, full: bool) -> list[Evidence]:
-    records = {}
-    for term in terms:
-        for kind in ("decision", "experience"):
-            for row in store.search(term[:250], limit, kind=kind):
-                records[row["id"]] = row
-    ranked = sorted(records.values(), key=lambda row: (relevance(row["title"], row["body"], terms), row["occurred_on"]),
+    # casefold() can expand a keyword beyond the store's input limit.
+    records = search_candidates(store, [term[:250] for term in terms], per_group_limit=limit)
+    ranked = sorted(records, key=lambda row: (relevance(row["title"], row["body"], terms), row["occurred_on"]),
                     reverse=True)
     return [evidence("memory", f"M{index}", row["body"],
                      {"id": row["id"], "title": row["title"], "kind": row["kind"], "occurred_on": row["occurred_on"]},

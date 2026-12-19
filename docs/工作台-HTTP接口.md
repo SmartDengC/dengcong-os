@@ -55,6 +55,10 @@
 
 ## V1.1 反馈分析与治理
 
+受管工作台的治理写入需要启用 Web 治理并配置独立凭证，见[部署手册](工作台-v1.0-部署手册.md)。已发布候选的 `effective_status` 为 `active`、`inactive` 或 `unknown`。未知或缺失时显示待核验，不能用 `effective=false` 推断未生效。
+
+发布冲突返回 409，`review_required` 提示重新审核，`conflict` 提示刷新计划。503 中的 `recovery_required` 需核对发布状态，`publication_error` 需检查配置或版本完整性，`dependency_unavailable` 表示依赖暂不可用。重试前先核对操作回执。
+
 以下路径以 `/api/v1` 开头。业务写入使用现有同源 JSON 和 CSRF 校验。写入的 `request_id` 是 UUID；等待结果或响应丢失时保留原编号，新一次人工操作使用新编号。
 
 | 方法 | 路径 | 参数及返回 |
@@ -63,13 +67,17 @@
 | GET | `/feedback/{id}` | `limit`（默认 10，上限 20）、`offset`。返回原反馈、关联决策、分析尝试、候选及下一页位置。老反馈可无关联决策。 |
 | POST | `/feedback/{id}/analyses` | `request_id`、`authorize_model: true`、`reanalyze`。排队或运行中返回 202 和 `attempt_id`。同一编号的已完成尝试返回 200。 |
 | GET | `/feedback/{id}/analyses/{attempt}` | 状态、调用计数、分析报告、错误及生成的候选 ID。 |
-| POST | `/auth/governance/verify` | `token`、`action`。审核使用 `review`。发布和恢复使用 `publish` 或 `recover`，另需绑定 `target` 和 `digest`，返回 `confirmation_token` 与有效秒数。 |
+| POST | `/auth/governance/verify` | `token`、`action`。审核使用 `review`。发布、生效、撤销和恢复分别使用 `publish`、`activate`、`withdraw` 或 `recover`，另需绑定 `target` 和 `digest`，返回 `confirmation_token` 与有效秒数。 |
 | POST | `/cognition/proposals/{id}/review` | `request_id`、`decision`（`approve` 或 `reject`）、`reason`、`digest`、`baseline_version_id`。候选摘要取自候选详情的 `proposal_digest`。返回治理回执和审核事件。 |
 | GET | `/cognition/proposals/{id}/publication-plan` | 返回完整计划元数据，包含当前版本、目标版本、`plan_digest` 和 `confirmation_text`。后续 Diff 页传 `offset=next_offset` 和 `digest=plan_digest`，直至 `next_offset` 为 null。原有 `/preview` 维持有界预览契约。 |
-| POST | `/cognition/proposals/{id}/publish` | `request_id`、`reason`、`digest`、`confirmation_text`、`confirmation_token`。绑定发布计划摘要，返回操作回执及完成后的版本。 |
+| POST | `/cognition/proposals/{id}/publish` | `request_id`、`reason`、`digest`、`confirmation_text`、`confirmation_token`。绑定第 2 版发布计划。成功返回 published_pending_activation，正式版本不变。 |
 | GET | `/cognition/publications` | 返回当前一致性检查结果，以及存在时需恢复的操作与相关 Git 提交。 |
 | GET | `/cognition/publications/{id}/recovery-plan` | 返回原计划、实际与预期 Git 引用、准备状态、目标版本、`recovery_action`、`recovery_digest` 和确认文本。 |
 | POST | `/cognition/publications/{id}/recover` | 确认字段同发布。`digest` 使用 `recovery_digest`，凭证验证动作使用 `recover`。 |
+| GET | `/cognition/versions/{id}/activation-plan` | 核对生效版本、活动基线和计划摘要。 |
+| GET | `/cognition/versions/{id}/withdrawal-plan` | 核对撤销对象和计划摘要。 |
+| POST | `/cognition/versions/{id}/activate` | 与发布使用相同字段，须单独验证 activate 和 plan_digest。返回 activated。 |
+| POST | `/cognition/versions/{id}/withdraw` | 单独验证 withdraw 和 plan_digest。返回 withdrawn，不切换正式认知。 |
 | GET | `/governance/operations/{id}` | 按请求编号读取审核、发布或恢复回执。 |
 
 反馈筛选支持 `unanalysed`、`queued`、`running`、`candidate`、`no_change`、`insufficient_evidence`、`failed`、`interrupted`。每次尝试保留错误或结构化结果。原反馈的 `status` 是证据原有审核状态。重新分析另建尝试，之前的候选及审核仍可查。
@@ -77,3 +85,5 @@
 对部分提交，发布回执可能返回 `recovery_required`，其原始操作状态以 `result.state` 为准。恢复计划只有 `cancel` 和 `finalize` 可执行。相同 `request_id` 和业务请求返回已有回执；改写同一编号的内容返回 `idempotency_conflict`。确认凭证在服务端消费，不能用于另一个请求。相同摘要的剩余 Diff 页若基线变化返回 `stale_plan`，需要重新看完整预览。
 
 写入关闭、验证失败或操作凭证不匹配返回 403。状态、基线和计划冲突返回 409。操作未能安全执行时，优先查询回执和发布恢复状态。分析调用预算耗尽保留在尝试报告中，错误码为 `budget_exhausted`。
+
+第 2 版协议要求重新获取发布计划。GET /api/v1/cognition/publications 返回 pending_version_id。工作台在“待生效版本与恢复”中选择动作，分别输入理由、独立凭证及预览确认文本。评估不是前置条件。待生效版本必须先人工撤销才能回滚。恢复只能取消操作或完成原授权范围内的账本登记。

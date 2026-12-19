@@ -5,6 +5,8 @@ import json
 import sys
 
 from app.agent.service import ChatModel
+from app.cognition.publication import cognition_mode, configured_service
+from app.cognition.review import managed_review
 from app.cognition.service import PublicationError
 from app.cognition.store import reviewed_data_digest
 from app.evolution.graph import propose
@@ -62,14 +64,14 @@ def main(argv: list[str] | None = None) -> int:
             confirmation = f"{args.command} {proposal_id}"
             if input(f"Type '{confirmation}' to confirm: ") != confirmation:
                 raise EvolutionError("Review cancelled")
-            snapshot = current_snapshot() if args.command == "approve" else None
-            managed = snapshot is not None and snapshot.source_mode == "managed"
-            reviewed = store.review(
-                proposal_id, args.command, safe_text(reason, 1000),
-                current_cognition_hash=snapshot.content_sha256 if snapshot else None,
-                current_git_commit=snapshot.git_commit if managed else None,
-                reviewed_digest=reviewed_data_digest(proposal) if managed else None,
-            )
+            reason = safe_text(reason, 1000)
+            if cognition_mode() == "managed":
+                with managed_review(configured_service()) as review:
+                    reviewed = review.record(store, proposal_id, args.command, reason, reviewed_data_digest(proposal))
+            else:
+                snapshot = current_snapshot() if args.command == "approve" else None
+                reviewed = store.review(proposal_id, args.command, reason,
+                                        current_cognition_hash=snapshot.content_sha256 if snapshot else None)
             _show(reviewed)
             if reviewed["status"] == "stale":
                 print("Skill content changed. Run proposal analysis again before approval.", file=sys.stderr)

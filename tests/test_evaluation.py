@@ -17,7 +17,7 @@ from app.evaluation.store import EvaluationStore
 from app.knowledge.supermew import SuperMewProvider
 from app.memory.cli import import_decision
 from app.memory.service import MemoryStore
-from test_publication import backend, bootstrap, candidate, initialize, local_postgres, source_skill
+from test_publication import publish_and_activate, backend, bootstrap, candidate, initialize, local_postgres, source_skill
 
 REASON = "本人核对了取舍与输入。"
 IDENTITY = {
@@ -115,6 +115,7 @@ def test_blind_model_captures_no_label_or_live_sources_and_expected_denominators
         pytest.fail("ordinary memory or knowledge retrieval was reached")
 
     monkeypatch.setattr(MemoryStore, "search", forbidden)
+    monkeypatch.setattr(MemoryStore, "search_groups", forbidden)
     monkeypatch.setattr(SuperMewProvider, "from_env", forbidden)
     model = MockModel(["A", "A", "abstain", "Z"])
     run_id, _ = execute(store, dataset_id, initial, model)
@@ -233,7 +234,7 @@ def test_managed_version_is_pinned_across_publication_and_paired_comparison(work
     pending = publication.preview(candidate(evolution, initial)["proposal_id"])
 
     def advance_during_prediction():
-        publication.execute(pending, REASON)
+        publish_and_activate(publication, pending, REASON)
         return "B"
 
     model = MockModel([advance_during_prediction, "A"])
