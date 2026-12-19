@@ -81,7 +81,7 @@
             <label>问题<textarea name="question" required maxlength="2000" rows="5" placeholder="描述要做出的选择和当前约束"></textarea></label>
             <label>关键词<input name="keywords" maxlength="2000" placeholder="最多 8 个，用逗号分隔"></label>
             <label class="check"><input name="include_knowledge" type="checkbox" checked>检索 SuperMew 知识库</label>
-            <label class="check"><input name="enable_web_search" type="checkbox">联网搜索<small>使用模型自带搜索功能检索外网资料</small></label>
+            <label class="check"><input name="enable_web_search" type="checkbox">联网搜索<small>通过 DeepSeek 官方 Search API 检索公开网页</small></label>
             <label class="check"><input name="save" type="checkbox">保存结果与证据快照</label>
             <label class="check consent"><input name="consent" type="checkbox" required>允许将本次问题及所选证据发送给已配置模型</label>
             <div class="actions"><button class="primary" type="submit">运行决策</button><button id="cancel-decision" class="subtle" type="button" hidden>停止等待</button></div>

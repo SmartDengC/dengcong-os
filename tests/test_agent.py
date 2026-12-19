@@ -2,7 +2,7 @@ import asyncio
 import json
 import pytest
 import httpx
-from app.agent.service import Request, Evidence, SourceResult, validate_answer, ChatModel, safe_source, prompt
+from app.agent.service import Request, Evidence, SourceResult, validate_answer, ChatModel, safe_source, prompt, web_search
 
 
 def answer(ids=None):
@@ -42,6 +42,75 @@ def test_model_opt_in(monkeypatch):
     monkeypatch.delenv('DENGCONG_ENABLE_MODEL_CONTEXT',raising=False)
     with pytest.raises(ValueError,match='disabled'):
         ChatModel.from_env()
+
+
+def test_deepseek_search_supplies_evidence_to_decision():
+    from app.agent.graph import build_graph
+
+    question = "查找公开发布记录"
+    source_url = "https://example.test/release"
+    urls = []
+
+    def handler(request):
+        urls.append(str(request.url))
+        body = json.loads(request.content)
+        if request.url.path == "/v1/tools/search":
+            assert request.headers["Authorization"] == "Bearer fake"
+            assert body == {"query": question, "count": 5}
+            return httpx.Response(200, json={"results": [
+                {"title": "Release notes", "url": source_url, "summary": "The release is documented."},
+                {"title": "Duplicate", "url": source_url},
+                {"title": "Unsafe URL", "url": "javascript:alert(1)"},
+            ]})
+        sources = json.loads(body["messages"][1]["content"])["sources"]
+        assert [item["id"] for item in sources["web_search"]["items"]] == ["W1"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": answer(["W1"])}}]})
+
+    model = ChatModel("https://api.deepseek.com/chat/completions", "fake", "deepseek-flash",
+                      transport=httpx.MockTransport(handler))
+
+    def empty(_):
+        return SourceResult(status="empty")
+
+    async def knowledge(_):
+        return empty(None)
+
+    graph = build_graph(model, cognition_fn=empty, memory_fn=empty, knowledge_fn=knowledge)
+    result = asyncio.run(graph.ainvoke({
+        "request": Request(question=question, mode="assistant", enable_web_search=True),
+    }))["output"]
+    evidence = result["sources"]["web_search"]["items"][0]
+    assert evidence["kind"] == "web_search"
+    assert evidence["source"]["url"] == source_url
+    assert result["judgment"]["evidence_ids"] == ["W1"]
+    assert urls == ["https://api.deepseek.com/v1/tools/search", "https://api.deepseek.com/chat/completions"]
+
+
+@pytest.mark.parametrize(("code", "body", "status", "details"), [
+    (200, {"results": []}, "empty", None),
+    (200, {"content": "I searched"}, "unavailable", {"error": "invalid_response"}),
+    (402, {"error": "upstream details"}, "unavailable", {"http_status": 402}),
+])
+def test_deepseek_search_empty_and_failure(code, body, status, details):
+    transport = httpx.MockTransport(lambda _: httpx.Response(code, json=body))
+    model = ChatModel("https://api.deepseek.com/chat/completions", "fake", "deepseek-flash", transport=transport)
+    request = Request(question="公开问题", mode="assistant", enable_web_search=True)
+    result = asyncio.run(web_search(request, model))
+    assert (result.status, result.items, result.version) == (status, [], details)
+
+
+def test_web_search_does_not_send_requests_when_disabled_or_unsupported():
+    def unexpected(_):
+        pytest.fail("Search must not call an unconfigured endpoint")
+
+    model = ChatModel("https://proxy.example.test/chat/completions", "fake", "test",
+                      transport=httpx.MockTransport(unexpected))
+    request = Request(question="公开问题", mode="assistant")
+    assert asyncio.run(web_search(request, model)).status == "skipped"
+    request.enable_web_search = True
+    result = asyncio.run(web_search(request, model))
+    assert result.status == "unavailable"
+    assert result.version == {"error": "unsupported_provider"}
 
 
 def test_source_exception_sanitized():

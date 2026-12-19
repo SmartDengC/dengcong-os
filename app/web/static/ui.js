@@ -28,6 +28,7 @@ export function detail(parent, name, content) {
   const box = element("details", null, "detail");
   box.append(element("summary", name), element("p", content, "text-block"));
   parent.append(box);
+  return box;
 }
 export function meta(parent, values) {
   const list = element("dl", null, "meta-list");

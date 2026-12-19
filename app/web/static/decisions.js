@@ -7,6 +7,30 @@ export function createDecisions(navigate) {
   const QUESTION_PAGE_SIZE = 20;
   let questionHistoryLoad;
   const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识", web_search: "联网搜索"};
+  function webSearchNote(source) {
+    if (source.status === "empty") return "没有找到相关网页。";
+    if (source.status !== "unavailable") return "";
+    const reason = source.version?.error;
+    if (reason === "unsupported_provider") return "联网搜索需要配置 DeepSeek 官方 API。";
+    if (reason === "timeout") return "DeepSeek 搜索超时，本次未纳入网页证据。";
+    const code = source.version?.http_status;
+    if (code === 401) return "DeepSeek 搜索鉴权失败，请检查 API Key。";
+    if (code === 402) return "DeepSeek 搜索账户余额不足。";
+    if (code === 429) return "DeepSeek 搜索请求过多，请稍后重试。";
+    return "联网搜索暂不可用，本次未纳入网页证据。";
+  }
+
+  function webSourceLink(container, href) {
+    if (!container || !href) return;
+    let url;
+    try { url = new URL(href); } catch (_) { return; }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
+    const link = element("a", "打开来源网页");
+    link.href = url.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    container.append(link);
+  }
   function renderHistoryList(target, runs) {
     resultList(target, runs, (parent, run) => {
       rowButton(parent, mode(run.mode), time(run.created_at) + " · " + short(run.cognition_git_commit || run.run_id), () => {
@@ -111,9 +135,15 @@ export function createDecisions(navigate) {
     target.append(element("h3", "证据来源"));
     for (const [key, source] of Object.entries(data.sources)) {
       row(target, sourceNames[key] || key, source.items.length + " 条", pill(source.status));
+      if (key === "web_search") {
+        const note = webSearchNote(source);
+        if (note) target.append(element("p", note, "metadata"));
+      }
       for (const item of source.items) {
-        detail(target, item.id + " · " + (item.source?.heading || item.source?.filename || item.kind),
+        const itemDetail = detail(target,
+          item.id + " · " + (item.source?.heading || item.source?.filename || item.source?.title || item.kind),
           item.text + (item.truncated ? "\n（文本已截断）" : ""));
+        if (key === "web_search") webSourceLink(itemDetail, item.source?.url);
       }
     }
   }

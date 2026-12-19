@@ -117,51 +117,42 @@ async def knowledge(request: Request, *, provider_factory: Callable[[], Knowledg
 
 
 async def web_search(request: Request, model: Model) -> SourceResult:
-    """Use model's built-in web search capability to search the internet."""
     if not request.enable_web_search:
         return SourceResult(status='skipped')
-    try:
-        search_prompt = """You have access to web search. Please search the internet for the following query and return the most relevant and recent information.
+    search = getattr(model, 'search_web', None)
+    if not callable(search):
+        return SourceResult(status='unavailable', version={'error': 'unsupported_provider'})
+    return await search(request.question)
 
-Search query: {question}
 
-Return the search results as a JSON array of objects, each containing:
-- title: The title of the search result
-- url: The URL of the source
-- snippet: A brief summary of the content
-- date: The publication date if available
-
-Focus on recent and authoritative sources. Return at most 5 results.
-
-Respond with JSON only, in this format:
-{{"results": [{{"title": "...", "url": "...", "snippet": "...", "date": "..."}}, ...]}}"""
-        search_prompt = search_prompt.format(question=request.question)
-        raw = await model.generate(search_prompt, '')
-        import json as _json
-        import re as _re
-        cleaned = _re.sub(r'^\s*```(?:json)?\s*', '', raw.strip())
-        cleaned = _re.sub(r'\s*```\s*$', '', cleaned).strip()
+def _web_search_results(results: list) -> SourceResult:
+    items = []
+    seen_urls = set()
+    for entry in results:
+        if not isinstance(entry, dict):
+            continue
+        title, url = entry.get('title'), entry.get('url')
+        if not isinstance(title, str) or not title.strip() or not isinstance(url, str) or len(url) > 4096:
+            continue
         try:
-            result = _json.loads(cleaned)
-            if 'results' not in result or not isinstance(result['results'], list):
-                raise ValueError('Invalid search result format')
-            items = []
-            for i, item in enumerate(result['results'][:5], start=1):
-                if not isinstance(item, dict) or 'title' not in item or 'url' not in item:
-                    continue
-                text = f"{item.get('title', '')}: {item.get('snippet', '')}"
-                source = {
-                    'url': item.get('url', ''),
-                    'title': item.get('title', ''),
-                    'date': item.get('date', ''),
-                    'source_type': 'web_search'
-                }
-                items.append(_item(f'W{i}', 'web_search', text, source))
-            return _result(items, {'status': 'ok'})
-        except (_json.JSONDecodeError, ValueError, KeyError, TypeError):
-            return SourceResult(status='unavailable', items=[], version={'error': 'Invalid search result format'})
-    except Exception:
-        return SourceResult(status='unavailable', items=[], version={'error': 'Web search unavailable'})
+            target = urlsplit(url)
+        except ValueError:
+            continue
+        if (target.scheme not in {'http', 'https'} or not target.hostname or target.username is not None
+                or not url.isprintable() or url in seen_urls):
+            continue
+        summary = entry.get('summary') or entry.get('snippet')
+        title = title.strip()[:240]
+        date = entry.get('date')
+        source = {'url': url, 'title': title, 'date': date[:64] if isinstance(date, str) else None}
+        text = f'{title}: {summary.strip()}' if isinstance(summary, str) and summary.strip() else title
+        items.append(_item(f'W{len(items) + 1}', 'web_search', text, source))
+        seen_urls.add(url)
+        if len(items) == 5:
+            break
+    if results and not items:
+        return SourceResult(status='unavailable', version={'error': 'invalid_response'})
+    return _result(items)
 
 
 class ChatModel:
@@ -190,6 +181,34 @@ class ChatModel:
             raise ValueError('Model calls disabled: set DENGCONG_ENABLE_MODEL_CONTEXT=1 only for a trusted provider')
         return cls(os.getenv('DENGCONG_LLM_URL',''), os.getenv('DENGCONG_LLM_API_KEY',''),
                    os.getenv('DENGCONG_LLM_MODEL',''), read_timeout_seconds=model_read_timeout_seconds())
+
+    async def search_web(self, question: str) -> SourceResult:
+        endpoint = urlsplit(self.endpoint)
+        if endpoint.scheme != 'https' or endpoint.netloc.lower() not in {'api.deepseek.com', 'api.deepseek.com:443'}:
+            return SourceResult(status='unavailable', version={'error': 'unsupported_provider'})
+        try:
+            async with asyncio.timeout(10):
+                async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False,
+                                             transport=self.transport) as client:
+                    response = await client.post(
+                        'https://api.deepseek.com/v1/tools/search',
+                        headers={'Authorization': f'Bearer {self.key}'},
+                        json={'query': question, 'count': 5},
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+        except httpx.HTTPStatusError as error:
+            return SourceResult(status='unavailable', version={'http_status': error.response.status_code})
+        except (httpx.TimeoutException, TimeoutError):
+            return SourceResult(status='unavailable', version={'error': 'timeout'})
+        except httpx.RequestError:
+            return SourceResult(status='unavailable', version={'error': 'request_failed'})
+        except ValueError:
+            return SourceResult(status='unavailable', version={'error': 'invalid_response'})
+        results = data.get('results') if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            return SourceResult(status='unavailable', version={'error': 'invalid_response'})
+        return _web_search_results(results)
 
     @performance.timed("model")
     async def generate(self, system: str, payload: str) -> str:

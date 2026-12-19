@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-Source = Literal["cognition", "memory", "knowledge"]
+Source = Literal["cognition", "memory", "knowledge", "web_search"]
 
 
 class Evidence(BaseModel):
