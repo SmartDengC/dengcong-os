@@ -239,7 +239,7 @@ STATIC_FILES = {
     "/static/workbench.css": ("workbench.css", "text/css"),
     "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
     **{f"/static/{name}.js": (f"{name}.js", "text/javascript") for name in (
-        "workbench", "api", "ui", "decisions", "governance", "evaluation",
+        "workbench", "workspace", "api", "ui", "decisions", "governance", "evaluation",
     )},
 }
 PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}

@@ -299,7 +299,7 @@ def assert_proxy_cookie(response, name, path, max_age):
 def test_proxy_authentication_and_cookie_lifecycle(proxy_web):
     client, _, model, now = proxy_web
     assert client.get("/").status_code == 200
-    for path in ("workbench.js", "api.js", "ui.js", "decisions.js", "governance.js", "evaluation.js",
+    for path in ("workbench.js", "workspace.js", "api.js", "ui.js", "decisions.js", "governance.js", "evaluation.js",
                  "workbench.css", "favicon.svg"):
         asset = client.get(f"/static/{path}")
         assert asset.status_code == 200
