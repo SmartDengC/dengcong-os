@@ -92,9 +92,9 @@ class WebConfig:
             raise ValueError("Set only one of DENGCONG_WEB_ACCESS_PASSWORD and DENGCONG_WEB_ACCESS_TOKEN")
         if password:
             # The login input's maxlength counts UTF-16 code units.
-            if (len(password) < 15 or not password.isprintable() or password != password.strip()
+            if (len(password) <= 8 or not password.isprintable() or password != password.strip()
                     or len(password.encode("utf-16-le")) > 256):
-                raise ValueError("Use a printable Web login password of 15–128 characters without outer whitespace")
+                raise ValueError("Use a printable Web login password of 9–128 characters without outer whitespace")
         elif not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) or len(set(token)) < 16:
             raise ValueError("Configure a randomly generated URL-safe Web access token")
         try:

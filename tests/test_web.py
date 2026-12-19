@@ -218,7 +218,11 @@ def test_web_custom_password_login_and_rotation(monkeypatch):
     monkeypatch.setenv("DENGCONG_ENABLE_WEB", "1")
     monkeypatch.setenv("DENGCONG_ENABLE_WEB_GOVERNANCE", "0")
     monkeypatch.delenv("DENGCONG_WEB_ACCESS_TOKEN", raising=False)
-    password = "独立测试口令 with spaces !"
+    monkeypatch.setenv("DENGCONG_WEB_ACCESS_PASSWORD", "测试登录密码7!")
+    with pytest.raises(ValueError, match="9–128"):
+        WebConfig.from_env()
+
+    password = "测试登录密码78!"
     new_password = "Updated test password !"
     monkeypatch.setenv("DENGCONG_WEB_ACCESS_PASSWORD", password)
     with TestClient(create_app(), base_url=ORIGIN, client=("127.0.0.1", 5555)) as client:
