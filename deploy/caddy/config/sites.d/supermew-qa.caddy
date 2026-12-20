@@ -1,0 +1,14 @@
+https://qa.vdcc.cn:8443 {
+    @guest path /public/qa /public/qa/app.js /public/qa/style.css /api/qa/session /api/qa/ask /api/qa/stream /api/qa/reset
+
+    handle @guest {
+        request_body {
+            max_size 32768
+        }
+        reverse_proxy 127.0.0.1:8010
+    }
+
+    handle {
+        respond 404
+    }
+}

@@ -1,19 +1,33 @@
 {$COGNITION_GATEWAY_HOST} {
-	handle /mcp {
-		reverse_proxy 127.0.0.1:8766 {
-			transport http {
-				dial_timeout 3s
-				response_header_timeout 25s
-			}
-		}
-	}
-	handle {
-		respond 404
-	}
+    handle /mcp {
+        reverse_proxy 127.0.0.1:8766 {
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 25s
+            }
+        }
+    }
+
+    handle {
+        respond 404
+    }
 }
 
 https://{$COGNITION_GATEWAY_HOST}:8443 {
-	reverse_proxy 127.0.0.1:8766 {
-		header_up Host {$COGNITION_GATEWAY_HOST}
-	}
+
+    # DengCong OS Web 工作台
+    @dc_web path / /static/* /api/v1/*
+
+    handle @dc_web {
+        reverse_proxy 127.0.0.1:8765 {
+            header_up X-Forwarded-Proto https
+        }
+    }
+
+    # 原有 MCP Gateway
+    handle {
+        reverse_proxy 127.0.0.1:8766 {
+            header_up Host {$COGNITION_GATEWAY_HOST}
+        }
+    }
 }
