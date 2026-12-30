@@ -404,7 +404,7 @@ def test_proxy_authentication_and_cookie_lifecycle(proxy_web):
     client, _, model, now = proxy_web
     assert client.get("/").status_code == 200
     for path in ("workbench.js", "workspace.js", "api.js", "ui.js", "decisions.js", "governance.js", "evaluation.js",
-                 "read-aloud.js", "questions.js",
+                 "read-aloud.js", "questions.js", "model-config.js",
                  "workbench.css", "favicon.svg"):
         asset = client.get(f"/static/{path}")
         assert asset.status_code == 200
@@ -793,3 +793,94 @@ def test_publication_errors_ignore_message_text():
             result = domain_error(error(message))
             assert (result.status, result.code, result.retryable) == (status, code, retry)
             assert message not in result.message
+
+
+def test_model_config_endpoints(web, tmp_path, monkeypatch):
+    client, _, _, _, _, _ = web
+    cfg_file = tmp_path / "llm-config.json"
+    monkeypatch.setenv("DENGCONG_LLM_CONFIG_PATH", str(cfg_file))
+    assert client.get("/api/v1/system/model-config").status_code == 401
+    headers = auth_headers(client)
+
+    initial = client.get("/api/v1/system/model-config")
+    assert initial.status_code == 200
+    assert "api_key" not in initial.json()
+
+    # Reject wrong path suffix for Anthropic
+    bad_suffix = client.post("/api/v1/system/model-config", json={
+        "protocol": "anthropic",
+        "endpoint": "https://api.anthropic.com/v1/chat/completions",
+        "model": "claude-sonnet-4-5",
+        "api_key": "sk-ant-secret1234",
+        "read_timeout_seconds": 60,
+        "allow_http": False,
+    }, headers=headers)
+    assert bad_suffix.status_code == 400
+    assert "/messages" in bad_suffix.json()["error"]["message"]
+
+    # Reject public HTTP without explicit confirmation
+    bad_http = client.post("/api/v1/system/model-config", json={
+        "protocol": "openai",
+        "endpoint": "http://gateway.example.test/v1/chat/completions",
+        "model": "gpt-4.1",
+        "api_key": "sk-secret1234",
+        "read_timeout_seconds": 60,
+        "allow_http": False,
+    }, headers=headers)
+    assert bad_http.status_code == 400
+    assert bad_http.json()["error"]["code"] == "http_confirmation_required"
+
+    # Save valid Anthropic HTTP config with explicit confirmation
+    saved = client.post("/api/v1/system/model-config", json={
+        "protocol": "anthropic",
+        "endpoint": "http://gateway.example.test/v1/messages",
+        "model": "claude-sonnet-4-5",
+        "api_key": "sk-ant-secret1234",
+        "read_timeout_seconds": 90,
+        "allow_http": True,
+    }, headers=headers)
+    assert saved.status_code == 200
+    data = saved.json()
+    assert data["source"] == "ui"
+    assert data["protocol"] == "anthropic"
+    assert data["scheme"] == "http"
+    assert data["api_key_configured"] is True
+    assert "secret1234" not in json.dumps(data)
+
+    # Reset removes UI override
+    reset = client.post("/api/v1/system/model-config/reset", json={}, headers=headers)
+    assert reset.status_code == 200
+    assert reset.json()["config_file_exists"] is False
+
+
+def test_model_config_test_endpoint(tmp_path, monkeypatch):
+    from app.agent.service import ChatModel
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'model-test.sqlite'}")
+    MemoryStore(engine).initialize()
+    EvolutionStore(engine).initialize()
+    PublicationStore(engine).migrate()
+    EvaluationStore(engine).migrate("隔离测试")
+    migrate(engine)
+    monkeypatch.setenv("DENGCONG_ENABLE_WEB", "1")
+    monkeypatch.setenv("DENGCONG_ENABLE_MODEL_CONTEXT", "1")
+
+    def handler(_request):
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "OK"}]})
+
+    model = ChatModel(
+        "https://api.anthropic.com/v1/messages", "sk-ant-test", "claude-sonnet-4-5",
+        protocol="anthropic", transport=httpx.MockTransport(handler),
+    )
+    services = Services(engine_factory=lambda: engine, model_factory=lambda: model)
+    config = WebConfig("127.0.0.1", 8765, hashlib.sha256(TOKEN.encode()).digest(), 30)
+    with TestClient(create_app(config, services=services), base_url=ORIGIN, client=("127.0.0.1", 5555)) as client:
+        headers = auth_headers(client)
+        assert client.post("/api/v1/system/model-config/test", json={"authorize_test": False}, headers=headers).status_code == 403
+        res = client.post("/api/v1/system/model-config/test", json={"authorize_test": True}, headers=headers)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        assert body["protocol"] == "anthropic"
+        assert body["model"] == "claude-sonnet-4-5"
+    engine.dispose()

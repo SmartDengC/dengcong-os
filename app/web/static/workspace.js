@@ -6,15 +6,22 @@ import {createGovernance} from "./governance.js";
 import {evaluations, formatRate} from "./evaluation.js";
 import {createReadAloud} from "./read-aloud.js";
 import {createQuestions} from "./questions.js";
+import {createModelConfig} from "./model-config.js";
 
 const readAloud = createReadAloud();
 const questions = createQuestions();
 const decisions = createDecisions(navigate);
 const governance = createGovernance(navigate);
+const modelConfig = createModelConfig(refreshHealth);
 const {history, renderHistoryList} = decisions;
 const {feedbackList, proposals} = governance;
 const checkNames = {database: "数据库", core_schema: "核心数据表", publication_schema: "发布账本",
   evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "SuperMew"};
+const capabilityNames = {
+  web: "Web 工作台", model_context: "模型上下文", feedback: "反馈写入",
+  evolution: "认知进化", publication: "认知发布", skill_export: "Skill 导出",
+  evaluation: "认知评估", evaluation_model_calls: "评估模型调用", web_governance: "Web 治理审批",
+};
 onExpired(resetSession);
 function resetSession(note = "") {
   readAloud.reset();
@@ -23,6 +30,7 @@ function resetSession(note = "") {
   status("logout-status", "");
   decisions.reset();
   governance.leave();
+  modelConfig.reset();
   for (const id of ["recent-runs", "history-list", "proposal-list", "version-list", "evaluation-list",
                     "overview-health", "system-health", "system-flags", "cognition-version"]) clear(byId(id));
   for (const select of byId("compare-form").querySelectorAll("select")) select.replaceChildren();
@@ -114,8 +122,8 @@ async function cognition() {
       }));
   } catch (error) { if (visible()) message(list, error.message, true); }
 }
-async function system() {
-  const current = latest("system");
+async function refreshHealth() {
+  const current = latest("system-health");
   let data;
   try { data = await api("/system/status"); }
   catch (error) {
@@ -127,7 +135,10 @@ async function system() {
   byId("system-health").append(element("p", "检查时间 " + time(data.observed_at), "metadata"));
   const flags = byId("system-flags");
   clear(flags);
-  meta(flags, Object.entries(data.capabilities).map(([key, value]) => [key, value ? "启用" : "关闭"]));
+  meta(flags, Object.entries(data.capabilities || {}).map(([key, value]) => [capabilityNames[key] || key, value ? "启用" : "关闭"]));
+}
+async function system() {
+  await Promise.allSettled([refreshHealth(), modelConfig.load()]);
 }
 const loaders = {overview, history, questions: questions.load, feedback: feedbackList, cognition,
   evolution: proposals, evaluation: evaluations, system};
@@ -151,7 +162,7 @@ function navigate(name, id) {
     else button.removeAttribute("aria-current");
   }
   const active = document.querySelector("nav [aria-current='page']");
-  setText("crumb", active ? active.textContent.trim().slice(1) : "");
+  setText("crumb", active ? active.textContent.trim() : "");
   setMenu(false);
   window.scrollTo(0, 0);
   if (loaders[name]) loaders[name]().catch((error) => {

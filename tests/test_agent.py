@@ -155,3 +155,93 @@ def test_model_read_timeout_uses_configured_budget(monkeypatch):
     with pytest.raises(ModelReadTimeout, match="120 seconds") as failure:
         asyncio.run(model.generate("system", "payload"))
     assert "private upstream response" not in str(failure.value)
+
+
+def test_anthropic_model_mock():
+    def handler(req):
+        assert req.url.path == "/v1/messages"
+        assert req.headers["x-api-key"] == "sk-ant-test"
+        assert req.headers["anthropic-version"] == "2023-06-01"
+        body = json.loads(req.content)
+        assert body["model"] == "claude-sonnet-4-5"
+        assert body["system"] == "system"
+        assert body["messages"] == [{"role": "user", "content": "payload"}]
+        assert body["max_tokens"] == 4096
+        return httpx.Response(200, json={
+            "content": [{"type": "text", "text": answer()}],
+            "usage": {"input_tokens": 12, "output_tokens": 34},
+        })
+
+    model = ChatModel(
+        "https://api.anthropic.com/v1/messages", "sk-ant-test", "claude-sonnet-4-5",
+        protocol="anthropic", transport=httpx.MockTransport(handler),
+    )
+    assert asyncio.run(model.generate("system", "payload")) == answer()
+
+
+def test_model_config_persistence_and_http_support(tmp_path, monkeypatch):
+    from app.agent.config import public_model_config, reset_ui_config, save_ui_config
+
+    cfg_file = tmp_path / "private" / "llm-config.json"
+    monkeypatch.setenv("DENGCONG_LLM_CONFIG_PATH", str(cfg_file))
+    monkeypatch.setenv("DENGCONG_ENABLE_MODEL_CONTEXT", "1")
+    monkeypatch.delenv("DENGCONG_LLM_URL", raising=False)
+    monkeypatch.delenv("DENGCONG_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("DENGCONG_LLM_MODEL", raising=False)
+
+    assert public_model_config()["source"] == "unconfigured"
+
+    # Public HTTP requires explicit allow_http=True
+    with pytest.raises(ValueError, match="allow_http|allow HTTP"):
+        save_ui_config(
+            protocol="openai",
+            endpoint="http://public.example.test/v1/chat/completions",
+            model="test-model",
+            api_key="sk-1234567890abcdef",
+            allow_http=False,
+        )
+
+    saved = save_ui_config(
+        protocol="anthropic",
+        endpoint="http://public.example.test/v1/messages",
+        model="claude-sonnet-4-5",
+        api_key="sk-ant-1234567890",
+        read_timeout_seconds=90,
+        allow_http=True,
+    )
+    assert saved["source"] == "ui"
+    assert saved["protocol"] == "anthropic"
+    assert saved["scheme"] == "http"
+    assert saved["api_key_configured"] is True
+    assert "1234567890" not in json.dumps(saved)
+    assert saved["api_key_hint"] == "sk-••••7890"
+    assert (cfg_file.stat().st_mode & 0o777) == 0o600
+
+    # Same-origin update keeps existing key when omitted
+    updated = save_ui_config(
+        protocol="openai",
+        endpoint="http://public.example.test/v1/chat/completions",
+        model="gpt-4.1",
+        api_key="",
+        read_timeout_seconds=45,
+        allow_http=True,
+    )
+    assert updated["model"] == "gpt-4.1"
+    assert updated["api_key_configured"] is True
+
+    # Changing origin requires entering a new key
+    with pytest.raises(ValueError, match="API key is required"):
+        save_ui_config(
+            protocol="openai",
+            endpoint="https://other.example.test/v1/chat/completions",
+            model="gpt-4.1",
+            api_key="",
+        )
+
+    model = ChatModel.from_env()
+    assert model.protocol == "openai"
+    assert model.endpoint == "http://public.example.test/v1/chat/completions"
+    assert model.read_timeout_seconds == 45
+
+    assert reset_ui_config()["source"] == "unconfigured"
+    assert not cfg_file.exists()

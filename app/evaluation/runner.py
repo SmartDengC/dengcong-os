@@ -85,7 +85,8 @@ def model_identity(model: ChatModel) -> dict:
     check_text(model.model)
     if len(model.model) > 160:
         raise EvaluationError("Model identifier is too long")
-    return {"provider": "openai_compatible", "endpoint_fingerprint": fingerprint(model.endpoint),
+    provider = "anthropic_compatible" if getattr(model, "protocol", "openai") == "anthropic" else "openai_compatible"
+    return {"provider": provider, "endpoint_fingerprint": fingerprint(model.endpoint),
             "model": model.model, "sampling": {"temperature": None, "seed": None, "stream": False},
             "provider_version_verified": False}
 

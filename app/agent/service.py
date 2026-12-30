@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import os
 from collections.abc import Callable
@@ -12,6 +11,15 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.agent.config import (
+    DEFAULT_READ_TIMEOUT_SECONDS,
+    ModelProtocol,
+    is_deepseek_web_search_supported,
+    load_effective_settings,
+    validate_endpoint,
+    validate_model_name,
+    validate_timeout,
+)
 from app.cognition.service import SkillSnapshot, search_sections
 from app.knowledge.provider import KnowledgeProvider
 from app.memory.service import MemoryStore
@@ -20,7 +28,9 @@ from app.retrieval.evidence import Evidence
 from app.retrieval.memory import search_candidates
 
 Mode = Literal['assistant', 'twin']
-DEFAULT_MODEL_READ_TIMEOUT_SECONDS = 60
+DEFAULT_MODEL_READ_TIMEOUT_SECONDS = DEFAULT_READ_TIMEOUT_SECONDS
+ANTHROPIC_VERSION = '2023-06-01'
+ANTHROPIC_MAX_TOKENS = 4096
 
 
 class Request(BaseModel):
@@ -68,12 +78,12 @@ class ModelReadTimeout(RuntimeError):
 
 def model_read_timeout_seconds() -> int:
     try:
-        seconds = int(os.getenv("DENGCONG_LLM_READ_TIMEOUT_SECONDS", str(DEFAULT_MODEL_READ_TIMEOUT_SECONDS)))
-        if 10 <= seconds <= 240:
-            return seconds
+        settings = load_effective_settings()
+        if settings.source == "ui":
+            return validate_timeout(settings.read_timeout_seconds)
     except ValueError:
         pass
-    raise ValueError("Configure DENGCONG_LLM_READ_TIMEOUT_SECONDS as an integer from 10 to 240")
+    return validate_timeout(os.getenv("DENGCONG_LLM_READ_TIMEOUT_SECONDS", str(DEFAULT_MODEL_READ_TIMEOUT_SECONDS)))
 
 
 def _item(id: str, kind: str, text: str, source: dict) -> Evidence:
@@ -156,35 +166,34 @@ def _web_search_results(results: list) -> SourceResult:
 
 
 class ChatModel:
-    """Explicitly configured OpenAI-compatible chat completion endpoint."""
+    """Explicitly configured OpenAI-compatible or Anthropic Messages API endpoint."""
     def __init__(self, endpoint: str, key: str, model: str, *, transport=None,
-                 read_timeout_seconds: int = DEFAULT_MODEL_READ_TIMEOUT_SECONDS):
-        url = urlsplit(endpoint)
-        if not url.hostname or url.username or url.password or url.query or url.fragment or not url.path.endswith('/chat/completions'):
-            raise ValueError('Configure full DENGCONG_LLM_URL ending in /chat/completions')
-        is_private = False
-        try:
-            is_private = url.hostname and ipaddress.ip_address(url.hostname).is_private
-        except ValueError:
-            pass
-        if url.scheme != 'https' and not (url.scheme == 'http' and (url.hostname in {'localhost','127.0.0.1','::1'} or is_private)):
-            if os.getenv('DENGCONG_ALLOW_HTTP') != '1':
-                raise ValueError('LLM endpoint must use HTTPS, loopback HTTP, or private HTTP; set DENGCONG_ALLOW_HTTP=1 to allow other HTTP')
+                 read_timeout_seconds: int = DEFAULT_MODEL_READ_TIMEOUT_SECONDS,
+                 protocol: ModelProtocol = 'openai', allow_http: bool = False):
+        validated_endpoint, _ = validate_endpoint(endpoint, protocol, allow_http=allow_http)
         if not key.strip() or not model.strip():
             raise ValueError('Configure DENGCONG_LLM_API_KEY and DENGCONG_LLM_MODEL')
-        self.endpoint, self.key, self.model, self.transport = endpoint, key, model, transport
-        self.read_timeout_seconds = read_timeout_seconds
+        validated_model = validate_model_name(model)
+        self.endpoint, self.key, self.model, self.transport = validated_endpoint, key.strip(), validated_model, transport
+        self.protocol: ModelProtocol = protocol
+        self.allow_http = allow_http
+        self.read_timeout_seconds = validate_timeout(read_timeout_seconds)
 
     @classmethod
     def from_env(cls):
         if os.getenv('DENGCONG_ENABLE_MODEL_CONTEXT') != '1':
             raise ValueError('Model calls disabled: set DENGCONG_ENABLE_MODEL_CONTEXT=1 only for a trusted provider')
-        return cls(os.getenv('DENGCONG_LLM_URL',''), os.getenv('DENGCONG_LLM_API_KEY',''),
-                   os.getenv('DENGCONG_LLM_MODEL',''), read_timeout_seconds=model_read_timeout_seconds())
+        settings = load_effective_settings()
+        if settings.source == 'unconfigured':
+            raise ValueError('Configure DENGCONG_LLM_URL, DENGCONG_LLM_API_KEY, and DENGCONG_LLM_MODEL')
+        timeout = settings.read_timeout_seconds if settings.source == 'ui' else model_read_timeout_seconds()
+        return cls(
+            settings.endpoint, settings.api_key, settings.model,
+            read_timeout_seconds=timeout, protocol=settings.protocol, allow_http=settings.allow_http,
+        )
 
     async def search_web(self, question: str) -> SourceResult:
-        endpoint = urlsplit(self.endpoint)
-        if endpoint.scheme != 'https' or endpoint.netloc.lower() not in {'api.deepseek.com', 'api.deepseek.com:443'}:
+        if not is_deepseek_web_search_supported(self.endpoint, self.protocol):
             return SourceResult(status='unavailable', version={'error': 'unsupported_provider'})
         try:
             async with asyncio.timeout(10):
@@ -210,19 +219,72 @@ class ChatModel:
             return SourceResult(status='unavailable', version={'error': 'invalid_response'})
         return _web_search_results(results)
 
+    @staticmethod
+    def _extract_content(protocol: ModelProtocol, response: object) -> tuple[str, dict | None]:
+        if not isinstance(response, dict):
+            raise ValueError('invalid response')
+        raw_usage = response.get('usage')
+        usage = None
+        if protocol == 'anthropic':
+            blocks = response.get('content')
+            if not isinstance(blocks, list):
+                raise ValueError('invalid response')
+            text_parts = [
+                block['text'] for block in blocks
+                if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str)
+            ]
+            content = ''.join(text_parts)
+            if isinstance(raw_usage, dict):
+                prompt_tokens = raw_usage.get('input_tokens')
+                completion_tokens = raw_usage.get('output_tokens')
+                total_tokens = (
+                    prompt_tokens + completion_tokens
+                    if type(prompt_tokens) is int and type(completion_tokens) is int
+                    else None
+                )
+                usage = {
+                    'prompt_tokens': prompt_tokens,
+                    'completion_tokens': completion_tokens,
+                    'total_tokens': total_tokens,
+                }
+        else:
+            content = response['choices'][0]['message']['content']
+            if isinstance(raw_usage, dict):
+                usage = raw_usage
+        if not isinstance(content, str) or not content.strip() or len(content) > 32000:
+            raise ValueError('invalid response')
+        return content, usage
+
     @performance.timed("model")
     async def generate(self, system: str, payload: str) -> str:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(self.read_timeout_seconds, connect=5),
                                          follow_redirects=False, trust_env=False, transport=self.transport) as client:
-                res = await client.post(self.endpoint, headers={'Authorization': f'Bearer {self.key}'}, json={'model':self.model,'messages':[{'role':'system','content':system},{'role':'user','content':payload}], 'stream':False})
+                if self.protocol == 'anthropic':
+                    headers = {
+                        'x-api-key': self.key,
+                        'anthropic-version': ANTHROPIC_VERSION,
+                        'content-type': 'application/json',
+                    }
+                    request_body = {
+                        'model': self.model,
+                        'max_tokens': ANTHROPIC_MAX_TOKENS,
+                        'system': system,
+                        'messages': [{'role': 'user', 'content': payload}],
+                    }
+                else:
+                    headers = {'Authorization': f'Bearer {self.key}'}
+                    request_body = {
+                        'model': self.model,
+                        'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': payload}],
+                        'stream': False,
+                    }
+                res = await client.post(self.endpoint, headers=headers, json=request_body)
                 res.raise_for_status()
                 response = res.json()
-                if performance.metrics is not None and isinstance(response, dict):
-                    performance.metrics.usage(len(system) + len(payload), response.get("usage"))
-                content = response['choices'][0]['message']['content']
-                if not isinstance(content,str) or not content.strip() or len(content)>32000:
-                    raise ValueError('invalid response')
+                content, usage = self._extract_content(self.protocol, response)
+                if performance.metrics is not None:
+                    performance.metrics.usage(len(system) + len(payload), usage)
                 return content
         except httpx.ReadTimeout:
             raise ModelReadTimeout(f"Decision model did not respond within {self.read_timeout_seconds} seconds") from None

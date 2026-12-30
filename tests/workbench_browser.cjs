@@ -42,6 +42,13 @@ async function test(browser) {
   const old = Promise.withResolvers(), verify = Promise.withResolvers();
   let checks = 0, writes = 0, mimoRequests = 0;
   let decisionRequests = 0, saveRequests = 0;
+  let modelConfig = {
+    source: "env", config_file_exists: false, protocol: "openai",
+    endpoint: "https://api.deepseek.com/chat/completions", scheme: "https",
+    model: "deepseek-chat", api_key_configured: true, api_key_hint: "sk-••••1234",
+    read_timeout_seconds: 60, allow_http: false, model_context_enabled: true,
+    web_search_supported: true, updated_at: null, status: "not_tested",
+  };
   const feedbackRequests = [];
   const status = "approved_pending_publication";
   const phrase = "发布待生效版本 v2";
@@ -81,7 +88,40 @@ async function test(browser) {
       case "/auth/session": return reply({}, 401);
       case "/auth/challenge": case "/auth/login": return reply({csrf_token: "mock"});
       case "/auth/logout": return reply({});
-      case "/system/status": return reply({ready: true, checks: {}, capabilities: {}});
+      case "/system/status": return reply({ready: true, checks: {database: {status: "ok"}, model: {status: "not_tested"}}, capabilities: {web: true, model_context: true}});
+      case "/system/model-config":
+        if (request.method() === "GET") return reply(modelConfig);
+        {
+          const body = request.postDataJSON();
+          assert.equal(body.protocol, "anthropic");
+          assert.equal(body.endpoint, "http://gateway.example.test/v1/messages");
+          assert.equal(body.allow_http, true);
+          modelConfig = {
+            ...modelConfig,
+            source: "ui",
+            config_file_exists: true,
+            protocol: body.protocol,
+            endpoint: body.endpoint,
+            scheme: "http",
+            model: body.model,
+            api_key_configured: true,
+            api_key_hint: "sk-••••7890",
+            read_timeout_seconds: body.read_timeout_seconds,
+            allow_http: true,
+            web_search_supported: false,
+            updated_at: "2026-12-30T16:00:00Z",
+            status: "not_tested",
+          };
+          return reply(modelConfig);
+        }
+      case "/system/model-config/test":
+        assert.deepEqual(request.postDataJSON(), {authorize_test: true});
+        return reply({ok: true, protocol: "anthropic", model: modelConfig.model, latency_ms: 42});
+      case "/system/model-config/reset":
+        modelConfig = {...modelConfig, source: "env", config_file_exists: false, protocol: "openai", scheme: "https",
+          endpoint: "https://api.deepseek.com/chat/completions", model: "deepseek-chat", allow_http: false,
+          web_search_supported: true, updated_at: null};
+        return reply(modelConfig);
       case "/speech/mimo":
         mimoRequests++;
         assert.equal(request.headers()["x-csrf-token"], "mock");
@@ -320,6 +360,27 @@ async function test(browser) {
   await nav("evaluation");
   await page.click("#evaluation-list button");
   await contains("#evaluation-detail", "80.0%");
+  await nav("system");
+  assert.equal(await page.locator("#crumb").textContent(), "系统运维");
+  await contains("#model-config-source", "环境变量");
+  await page.check('#model-config-form input[name="protocol"][value="anthropic"]');
+  await page.fill('#model-config-form [name="endpoint"]', "http://gateway.example.test/v1/messages");
+  await page.locator("#model-http-warning").waitFor({state: "visible"});
+  await page.check('#model-config-form [name="allow_http"]');
+  await page.fill('#model-config-form [name="model"]', "claude-sonnet-4-5");
+  await page.fill('#model-config-form [name="api_key"]', "sk-ant-1234567890");
+  await page.fill('#model-config-form [name="read_timeout_seconds"]', "90");
+  await page.click('#model-config-form button[type="submit"]');
+  await contains("#model-config-status", "已保存并立即生效");
+  await contains("#model-config-protocol", "Anthropic");
+  await contains("#model-config-scheme", "HTTP");
+  assert.equal(await page.locator('#model-config-form [name="api_key"]').inputValue(), "");
+  await page.click("#model-config-test");
+  await contains("#model-config-status", "42 ms");
+  page.once("dialog", dialog => dialog.accept());
+  await page.click("#model-config-reset");
+  await contains("#model-config-status", "恢复使用环境变量");
+  await contains("#model-config-protocol", "OpenAI");
   await page.click("#logout");
   await page.waitForSelector("#login-view");
   assert.equal(await page.locator("#decision-feedback form, #history-feedback form").count(), 0);

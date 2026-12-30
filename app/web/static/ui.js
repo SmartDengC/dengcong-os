@@ -64,6 +64,11 @@ export function rowButton(parent, name, description, action) {
 export function pill(value) {
   const node = element("span", labels[value] || value, "pill");
   node.dataset.ok = String(value === "ok");
+  if (value === "ok" || value === "active") node.dataset.tone = "good";
+  else if (value === "unavailable" || value === "recovery_required" || value === "rejected") node.dataset.tone = "bad";
+  else if (value === "degraded" || value === "not_configured" || value === "pending_review" ||
+           value === "approved_pending_publication" || value === "published_pending_activation") node.dataset.tone = "warn";
+  else node.dataset.tone = "neutral";
   return node;
 }
 

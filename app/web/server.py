@@ -19,6 +19,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from app.agent.config import public_model_config, reset_ui_config, save_ui_config
 from app.agent.service import InvalidModelAnswer, ModelReadTimeout, Request as DecisionRequest, model_read_timeout_seconds
 from app.application import services as default_services
 from app.cognition.errors import (
@@ -108,6 +109,19 @@ class Feedback(Body):
 class Knowledge(Body):
     query: Text
     top_k: int = Field(5, ge=1, le=10)
+
+
+class ModelConfigUpdate(Body):
+    protocol: Literal["openai", "anthropic"]
+    endpoint: Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=1024)]
+    model: Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=160)]
+    api_key: Annotated[str, SC(strip_whitespace=True, max_length=512)] = ""
+    read_timeout_seconds: int = Field(60, ge=10, le=240)
+    allow_http: bool = False
+
+
+class ModelConfigTest(Body):
+    authorize_test: bool = False
 
 
 def invalid() -> WebError:
@@ -249,7 +263,8 @@ STATIC_FILES = {
     "/static/workbench.css": ("workbench.css", "text/css"),
     "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
     **{f"/static/{name}.js": (f"{name}.js", "text/javascript") for name in (
-        "workbench", "workspace", "api", "ui", "decisions", "governance", "evaluation", "read-aloud", "questions",
+        "workbench", "workspace", "api", "ui", "decisions", "governance", "evaluation",
+        "read-aloud", "questions", "model-config",
     )},
 }
 PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
@@ -322,6 +337,83 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def system_status(_request):
         return output(await asyncio.to_thread(status, services))
+
+    def model_config_error(error: ValueError) -> WebError:
+        text = str(error).casefold()
+        if "/messages" in text:
+            return WebError(400, "invalid_model_endpoint", "Anthropic 协议接口地址需以 /messages 结尾。")
+        if "/chat/completions" in text:
+            return WebError(400, "invalid_model_endpoint", "OpenAI 协议接口地址需以 /chat/completions 结尾。")
+        if "http or https" in text:
+            return WebError(400, "invalid_model_endpoint", "接口地址仅支持 HTTP 或 HTTPS 协议。")
+        if "allow_http" in text or "allow http" in text:
+            return WebError(400, "http_confirmation_required", "使用非内网 HTTP 地址前，请勾选确认可信网络环境。")
+        if "api key is required" in text:
+            return WebError(400, "api_key_required", "新增或更换接口域名时，请填写 API Key。")
+        if "api key" in text:
+            return WebError(400, "invalid_api_key", "API Key 不能包含空白或不可打印字符。")
+        if "model id" in text:
+            return WebError(400, "invalid_model_id", "模型名称需为 1–160 个可打印字符。")
+        if "timeout" in text or "10 to 240" in text:
+            return WebError(400, "invalid_timeout", "读取超时需为 10–240 秒之间的整数。")
+        if "protocol" in text:
+            return WebError(400, "invalid_protocol", "协议仅支持 OpenAI 或 Anthropic。")
+        return WebError(400, "invalid_model_config", "请检查协议、接口地址、模型名称和 API Key。")
+
+    async def get_model_config(_request):
+        return output(await asyncio.to_thread(public_model_config))
+
+    async def update_model_config(request):
+        data = await body(request, ModelConfigUpdate)
+        try:
+            saved = await asyncio.to_thread(
+                save_ui_config,
+                protocol=data.protocol,
+                endpoint=data.endpoint,
+                model=data.model,
+                api_key=data.api_key,
+                read_timeout_seconds=data.read_timeout_seconds,
+                allow_http=data.allow_http,
+            )
+        except ValueError as error:
+            raise model_config_error(error) from None
+        return output(saved)
+
+    async def reset_model_config(request):
+        await body(request, Body)
+        return output(await asyncio.to_thread(reset_ui_config))
+
+    async def test_model_config(request):
+        data = await body(request, ModelConfigTest)
+        if not data.authorize_test or os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
+            raise forbidden()
+        if paid.locked():
+            raise WebError(429, "model_busy", "已有模型请求在运行，请稍后重试。", retryable=True)
+        try:
+            model = await asyncio.to_thread(services.model_factory)
+        except ValueError:
+            raise WebError(400, "model_not_configured", "当前模型配置不完整，请先保存有效配置。") from None
+        started = monotonic()
+        async with paid:
+            security.model_call()
+            try:
+                await until_disconnect(
+                    request,
+                    asyncio.wait_for(
+                        model.generate("Respond with OK only.", "ping"),
+                        timeout=min(25, getattr(model, "read_timeout_seconds", 25)),
+                    ),
+                )
+            except (TimeoutError, ModelReadTimeout):
+                raise WebError(503, "model_timeout", "连接测试超时，请检查接口地址、网络或超时设置。", retryable=True) from None
+            except RuntimeError:
+                raise WebError(503, "model_test_failed", "模型连接测试失败，请核对协议、地址、模型名称和 API Key。", retryable=True) from None
+        return output({
+            "ok": True,
+            "protocol": getattr(model, "protocol", "openai"),
+            "model": getattr(model, "model", ""),
+            "latency_ms": round((monotonic() - started) * 1000),
+        })
 
     async def speak(request):
         data = await body(request, Speech)
@@ -555,6 +647,10 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("GET", "/api/v1/auth/challenge", challenge), ("POST", "/api/v1/auth/login", login),
         ("GET", "/api/v1/auth/session", session), ("POST", "/api/v1/auth/logout", logout),
         ("GET", "/api/v1/system/status", system_status),
+        ("GET", "/api/v1/system/model-config", get_model_config),
+        ("POST", "/api/v1/system/model-config", update_model_config),
+        ("POST", "/api/v1/system/model-config/reset", reset_model_config),
+        ("POST", "/api/v1/system/model-config/test", test_model_config),
         ("POST", "/api/v1/speech/mimo", speak),
         ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
         ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/decisions/drafts/{id}/save", save_decision_draft),
