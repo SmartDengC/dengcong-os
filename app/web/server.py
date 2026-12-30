@@ -401,7 +401,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
                     request,
                     asyncio.wait_for(
                         model.generate("Respond with OK only.", "ping"),
-                        timeout=min(25, getattr(model, "read_timeout_seconds", 25)),
+                        timeout=getattr(model, "read_timeout_seconds", 60),
                     ),
                 )
             except (TimeoutError, ModelReadTimeout):
