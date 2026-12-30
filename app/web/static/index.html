@@ -79,24 +79,36 @@
       </section>
 
       <section id="view-decision" data-page hidden>
-        <div class="page-heading"><p class="eyebrow">DECISIONS</p><h1>双模式决策</h1></div>
-        <div class="columns decision-columns">
+        <div class="decision-workflow">
+          <div class="page-heading"><h1>双模式决策</h1></div>
           <form id="decision-form" class="panel form-stack">
-            <h2>决策请求</h2>
+            <label>问题<textarea name="question" required maxlength="2000" rows="5" placeholder="描述要做出的选择和当前约束"></textarea></label>
             <fieldset class="mode-picker"><legend>决策模式</legend>
               <label><input type="radio" name="mode" value="assistant" checked><span>辅助决策<small>比较方案、风险及证据</small></span></label>
               <label><input type="radio" name="mode" value="twin"><span>数字分身<small>推演本人在该情境下的可能选择</small></span></label>
             </fieldset>
-            <label>问题<textarea name="question" required maxlength="2000" rows="5" placeholder="描述要做出的选择和当前约束"></textarea></label>
-            <label>关键词<input name="keywords" maxlength="2000" placeholder="最多 8 个，用逗号分隔"></label>
-            <label class="check"><input name="include_knowledge" type="checkbox" checked>检索 SuperMew 知识库</label>
-            <label class="check"><input name="enable_web_search" type="checkbox">联网搜索<small>通过 DeepSeek 官方 Search API 检索公开网页</small></label>
-            <label class="check"><input name="save" type="checkbox">保存结果与证据快照</label>
+            <details id="decision-options" class="detail">
+              <summary>检索与保存设置</summary>
+              <div class="form-stack">
+                <label>关键词<input name="keywords" maxlength="2000" placeholder="最多 8 个，用逗号分隔"></label>
+                <label class="check"><input name="include_knowledge" type="checkbox" checked>检索 SuperMew 知识库</label>
+                <label class="check"><input name="enable_web_search" type="checkbox"><span>联网搜索<br><small>通过 DeepSeek 官方 Search API 检索公开网页</small></span></label>
+                <label class="check"><input name="save" type="checkbox">运行成功后保存结果与证据快照</label>
+              </div>
+            </details>
             <label class="check consent"><input name="consent" type="checkbox" required>允许将本次问题及所选证据发送给已配置模型</label>
             <div class="actions"><button class="primary" type="submit">运行决策</button><button id="cancel-decision" class="subtle" type="button" hidden>停止等待</button><button data-view="questions" class="subtle" type="button">提问记录</button></div>
             <p id="decision-status" class="status" role="status"></p>
           </form>
-          <section class="panel"><div class="section-head"><h2>结果与证据</h2></div><div id="decision-result" class="empty">就绪。提交问题后在这里查看结论。</div></section>
+          <section id="decision-result-panel" class="panel" aria-labelledby="decision-result-title" hidden>
+            <h2 id="decision-result-title" tabindex="-1">决策结果</h2>
+            <div id="decision-result"></div>
+            <div class="decision-result-footer separated">
+              <p id="decision-save-status" class="status" role="status"></p>
+              <div id="decision-result-actions" class="actions"></div>
+            </div>
+            <div id="decision-feedback"></div>
+          </section>
         </div>
       </section>
 
@@ -127,17 +139,25 @@
         <div class="page-heading"><p class="eyebrow">DECISION HISTORY</p><h1>决策历史</h1></div>
         <div class="columns"><section class="panel"><h2>已保存运行</h2><div id="history-list" class="list"></div><button id="history-next" class="subtle" hidden>下一页</button></section>
           <section class="panel"><h2>运行详情</h2><div id="history-detail" class="empty">选择一条运行查看详情。</div>
-            <form id="feedback-form" class="form-stack separated" hidden>
-              <h3>提交本人反馈</h3><label>标题<input name="title" required maxlength="250"></label>
-              <label>反馈<textarea name="feedback" rows="3" required maxlength="2000"></textarea></label>
-              <label>发生日期<input name="occurred_on" type="date" required></label>
-              <label class="check"><input name="confirmed" type="checkbox" required>我确认提交这段反馈，进入待审核队列</label>
-              <button class="primary">提交反馈</button><p id="feedback-status" class="status" role="status"></p>
-              <button id="open-feedback" class="subtle" type="button" hidden>查看这条反馈</button>
-            </form>
+            <div id="history-feedback"></div>
           </section>
         </div>
       </section>
+
+      <template id="decision-feedback-template">
+        <form class="form-stack separated">
+          <h3>提交本人反馈</h3>
+          <label>标题<input name="title" required maxlength="250"></label>
+          <label>反馈<textarea name="feedback" rows="4" required maxlength="2000" placeholder="你最后怎么选？结果怎样？"></textarea></label>
+          <label>发生日期<input name="occurred_on" type="date" required></label>
+          <label class="check"><input name="confirmed" type="checkbox" required>我确认提交这段反馈，进入待审核队列</label>
+          <div class="actions">
+            <button class="primary" type="submit">提交反馈</button>
+            <button class="subtle" type="button" hidden>查看这条反馈</button>
+          </div>
+          <p class="status" role="status"></p>
+        </form>
+      </template>
 
       <section id="view-feedback" data-page hidden>
         <div class="page-heading"><h1>反馈管理</h1></div>

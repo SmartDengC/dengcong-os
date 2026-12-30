@@ -32,13 +32,12 @@ function resetSession(note = "") {
   byId("login-view").hidden = false;
   byId("token").value = "";
   for (const form of document.querySelectorAll("#workspace form")) form.reset();
-  for (const id of ["decision-result", "history-detail", "proposal-detail", "proposal-diff", "version-detail",
+  for (const id of ["history-detail", "proposal-detail", "proposal-diff", "version-detail",
     "cognition-results", "memory-results", "knowledge-results", "evaluation-detail", "compare-detail",
     "feedback-list", "feedback-detail", "publication-result"]) {
     message(byId(id), "暂无可展示的内容。");
   }
-  byId("feedback-form").hidden = true;
-  for (const id of ["preview", "review-form", "publication-form", "analysis-form", "open-feedback"]) byId(id).hidden = true;
+  for (const id of ["preview", "review-form", "publication-form", "analysis-form"]) byId(id).hidden = true;
   for (const id of ["analysis-status", "governance-status"]) status(id, "");
   status("login-status", note, note ? "error" : "");
 }

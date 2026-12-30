@@ -41,6 +41,8 @@ async function test(browser) {
   page.on("pageerror", error => errors.push(error.message));
   const old = Promise.withResolvers(), verify = Promise.withResolvers();
   let checks = 0, writes = 0, mimoRequests = 0;
+  let decisionRequests = 0, saveRequests = 0;
+  const feedbackRequests = [];
   const status = "approved_pending_publication";
   const phrase = "发布待生效版本 v2";
   let records = Array.from({length: 21}, (_, i) => ({
@@ -85,9 +87,25 @@ async function test(browser) {
         assert.equal(request.headers()["x-csrf-token"], "mock");
         assert.deepEqual(request.postDataJSON(), {text: "核对数据。", authorize_mimo: true});
         return route.fulfill({body: "ID3mock-audio", contentType: "audio/mpeg"});
-      case "/decisions": return reply(request.method() === "GET"
-        ? {runs: [{run_id: "run", mode: "twin"}], next_offset: null} : decision);
+      case "/decisions": {
+        if (request.method() === "GET") return reply({runs: [{run_id: "run", mode: "twin"}], next_offset: null});
+        const payload = request.postDataJSON();
+        decisionRequests++;
+        assert.equal(payload.authorize_model, true);
+        assert.equal(payload.authorize_save, payload.save_run);
+        assert.equal(payload.prepare_save, !payload.save_run);
+        return reply({...decision, inputs: {question: payload.question},
+          ...(payload.save_run ? {run_id: "pre-saved-run"} : {draft_id: "draft"})});
+      }
+      case "/decisions/drafts/draft/save":
+        assert.deepEqual(request.postDataJSON(), {authorize_save: true});
+        if (++saveRequests === 1) return reply({error: {message: "暂时无法保存"}}, 503);
+        return reply({...decision, run_id: "saved-run", inputs: {question: "模拟问题"}});
       case "/decisions/run": return reply({...decision, mode: "twin", run_id: "run"});
+      case "/feedback":
+        feedbackRequests.push(request.postDataJSON());
+        if (feedbackRequests.length === 1) return reply({error: {code: "forbidden"}}, 403);
+        return reply({id: "feedback", status: "pending_review"});
       case "/questions": {
         const q = url.searchParams.get("q") || "";
         const limit = Number(url.searchParams.get("limit"));
@@ -159,6 +177,34 @@ async function test(browser) {
     await contains(selector + " .conclusion > p", "版本 1.2，见附注 (1)。");
   }
   await checkDecisionPoints("#decision-result");
+  assert.equal(await page.locator("#decision-form [name=consent]").isChecked(), false);
+  assert.equal(await page.locator("#decision-feedback form").count(), 0);
+  const save = page.getByRole("button", {name: "保存本次结果"});
+  await save.click();
+  await contains("#decision-save-status", "暂时无法保存");
+  assert.equal(await page.locator("#decision-feedback form").count(), 0);
+  await save.click();
+  await contains("#decision-save-status", "结果已保存");
+  assert.deepEqual([decisionRequests, saveRequests], [1, 2]);
+  await page.getByRole("button", {name: "填写反馈"}).click();
+  const inlineFeedback = page.locator("#decision-feedback form");
+  const title = inlineFeedback.locator("[name=title]");
+  assert.equal(await title.evaluate(node => document.activeElement === node), true);
+  await title.fill("实际选择");
+  await inlineFeedback.locator("[name=feedback]").fill("先试点，再评估");
+  const feedbackSubmit = inlineFeedback.getByRole("button", {name: "提交反馈", exact: true});
+  await feedbackSubmit.click();
+  assert.equal(feedbackRequests.length, 0);
+  await inlineFeedback.locator("[name=confirmed]").check();
+  await feedbackSubmit.click();
+  await contains("#decision-feedback [role=status]", "当前无法提交反馈");
+  assert.equal(await title.inputValue(), "实际选择");
+  await feedbackSubmit.click();
+  await contains("#decision-feedback [role=status]", "等待审核");
+  assert.deepEqual(feedbackRequests[0], feedbackRequests[1]);
+  assert.equal(feedbackRequests[1].run_id, "saved-run");
+  assert.equal(feedbackRequests[1].confirmed, true);
+  assert.equal(await page.locator("nav [data-view=decision]").getAttribute("aria-current"), "page");
   const readButton = page.locator("#read-aloud-toggle");
   await readButton.waitFor({state: "hidden"});
   await page.locator("#decision-result .conclusion > ol > li").first().evaluate(node => {
@@ -185,6 +231,7 @@ async function test(browser) {
   assert.equal(await page.evaluate(() => window.testSpeech.cancels), 2);
   await page.click("#history-list button");
   await contains("#history-detail", "模拟结论");
+  await page.locator("#history-feedback form").waitFor();
   await checkDecisionPoints("#history-detail");
   assert.equal(mimoRequests, 0);
   await page.locator("#history-detail .conclusion > ol > li").filter({hasText: "核对数据。"}).evaluate(node => {
@@ -227,6 +274,23 @@ async function test(browser) {
   page.once("dialog", dialog => dialog.accept());
   await questions.first().getByRole("button", {name: "删除"}).click();
   await contains("#question-history-list", "没有匹配的提问记录");
+  await nav("decision");
+  await page.fill("#decision-form [name=question]", "直接保存的模拟问题");
+  await page.click("#decision-options summary");
+  await page.check("#decision-form [name=save]");
+  await page.check("#decision-form [name=consent]");
+  await page.click("#decision-form button.primary");
+  await contains("#decision-result", "直接保存的模拟问题");
+  await page.locator("#decision-feedback form").waitFor();
+  assert.equal(await title.inputValue(), "");
+  assert.equal(await page.locator("#decision-form [name=save]").isChecked(), false);
+  assert.deepEqual([decisionRequests, saveRequests], [2, 2]);
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({width: 390, height: 844});
+  await page.getByRole("button", {name: "填写反馈"}).click();
+  assert.equal(await title.evaluate(node => document.activeElement === node), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.setViewportSize(desktopViewport);
   await nav("evolution");
   const proposals = page.locator("#proposal-list button");
   const pending = page.waitForRequest("**/proposals/a");
@@ -258,6 +322,7 @@ async function test(browser) {
   await contains("#evaluation-detail", "80.0%");
   await page.click("#logout");
   await page.waitForSelector("#login-view");
+  assert.equal(await page.locator("#decision-feedback form, #history-feedback form").count(), 0);
   assert.deepEqual([checks, writes], [3, 2]);
   assert.deepEqual(errors, []);
 }

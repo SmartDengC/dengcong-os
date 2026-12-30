@@ -28,7 +28,7 @@ function splitListLine(line) {
 }
 
 export function createDecisions(navigate) {
-  const state = {run: null, next: null, abort: null};
+  const state = {historyRun: null, next: null, abort: null};
   const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识", web_search: "联网搜索"};
   function webSearchNote(source) {
     if (source.status === "empty") return "没有找到相关网页。";
@@ -148,20 +148,15 @@ export function createDecisions(navigate) {
     return container;
   }
 
-  function judgment(target, data, saved = Boolean(data.run_id)) {
+  function judgment(target, data) {
     clear(target);
     const analysis = data.judgment;
     target.append(pill(data.mode === "twin" ? "模拟，非本人实际决定" : "辅助分析"));
-    if (data.inputs?.question) {
-      target.append(element("h3", "原始问题"), element("p", data.inputs.question, "text-block"));
-    }
     target.append(element("h3", "结论"), conclusion(analysis.conclusion));
-    meta(target, [["置信度", analysis.confidence], ["保存状态", saved ? "已保存" : "未保存"],
-      ["运行 ID", data.run_id], ["使用版本", data.sources.cognition?.version?.version_id],
-      ["认知哈希", data.sources.cognition?.version?.content_sha256 || data.cognition_hash]]);
-    for (const [key, name] of [["rationale", "理由"], ["alternatives", "备选方案"], ["risks", "风险"], ["uncertainties", "不确定性"]]) {
+    for (const [key, name] of [["rationale", "理由"], ["risks", "风险"], ["alternatives", "备选方案"], ["uncertainties", "不确定性"]]) {
       if (!analysis[key]?.length) continue;
       const section = element("details", null, "detail");
+      section.open = key === "rationale" || key === "risks";
       const list = element("ul", null, "decision-points");
       for (const point of analysis[key]) {
         const item = element("li");
@@ -171,24 +166,61 @@ export function createDecisions(navigate) {
       section.append(element("summary", name), list);
       target.append(section);
     }
-    target.append(element("h3", "证据来源"));
+    detail(target, "原始问题", data.inputs?.question);
+    const evidence = element("details", null, "detail");
+    evidence.append(element("summary", "证据来源"));
     for (const [key, source] of Object.entries(data.sources)) {
-      row(target, sourceNames[key] || key, source.items.length + " 条", pill(source.status));
+      row(evidence, sourceNames[key] || key, source.items.length + " 条", pill(source.status));
       if (key === "web_search") {
         const note = webSearchNote(source);
-        if (note) target.append(element("p", note, "metadata"));
+        if (note) evidence.append(element("p", note, "metadata"));
       }
       for (const item of source.items) {
-        const itemDetail = detail(target,
+        const itemDetail = detail(evidence,
           item.id + " · " + (item.source?.heading || item.source?.filename || item.source?.title || item.kind),
           item.text + (item.truncated ? "\n（文本已截断）" : ""));
         if (key === "web_search") webSourceLink(itemDetail, item.source?.url);
       }
     }
+    const metadata = element("details", null, "detail");
+    metadata.append(element("summary", "运行信息"));
+    meta(metadata, [["置信度", analysis.confidence], ["保存状态", data.run_id ? "已保存" : "未保存"],
+      ["运行 ID", data.run_id], ["使用版本", data.sources.cognition?.version?.version_id],
+      ["认知哈希", data.sources.cognition?.version?.content_sha256 || data.cognition_hash]]);
+    target.append(evidence, metadata);
+  }
+  function showFeedback(target, runId) {
+    const form = byId("decision-feedback-template").content.firstElementChild.cloneNode(true);
+    const notice = form.querySelector("[role='status']");
+    const open = form.querySelector("button[type='button']");
+    form.elements.occurred_on.value = new Intl.DateTimeFormat("sv-SE").format(new Date());
+    target.replaceChildren(form);
+    bindForm(form, async (form, current) => {
+      const payload = {title: formValue(form, "title"), feedback: formValue(form, "feedback"),
+        occurred_on: formValue(form, "occurred_on"), confirmed: checked(form, "confirmed"), run_id: runId};
+      payload.request_id = revisionKey(form, payload);
+      notice.textContent = "正在提交反馈…";
+      notice.dataset.state = "";
+      open.hidden = true;
+      const result = await api("/feedback", payload);
+      if (!current()) return;
+      notice.textContent = "反馈已提交，等待审核。";
+      notice.dataset.state = "success";
+      open.hidden = false;
+      open.onclick = () => navigate("feedback", result.id);
+    }, (error) => {
+      notice.textContent = error.code === "forbidden"
+        ? "当前无法提交反馈。请检查系统运维中的反馈与认知进化开关。" : error.message;
+      notice.dataset.state = "error";
+    }, () => {
+      const current = sessionGuard();
+      return () => current() && form.isConnected;
+    });
+    return form;
   }
   async function history(offset = 0) {
     const current = latest("history-list");
-    if (!state.run) message(byId("history-detail"), "选择一条运行查看详情。");
+    if (!state.historyRun) message(byId("history-detail"), "选择一条运行查看详情。");
     const target = byId("history-list");
     message(target, "正在读取历史…");
     try {
@@ -201,53 +233,56 @@ export function createDecisions(navigate) {
     } catch (error) { if (current()) message(target, error.message, true); }
   }
   async function loadHistoryDetail(id) {
-    latest("feedback-save");
     const current = latest("history-detail");
-    state.run = null;
-    const form = byId("feedback-form");
-    form.reset(); form.hidden = true;
-    status("feedback-status", "");
-    byId("open-feedback").hidden = true;
-    byId("open-feedback").onclick = null;
+    state.historyRun = null;
+    byId("history-feedback").replaceChildren();
     const target = byId("history-detail");
     message(target, "正在读取运行详情…");
     try {
       const result = await api("/decisions/" + id);
       if (!current()) return;
       judgment(target, result);
-      state.run = id;
-      form.elements.occurred_on.value = new Intl.DateTimeFormat("sv-SE").format(new Date());
-      form.hidden = false;
+      state.historyRun = id;
+      showFeedback(byId("history-feedback"), id);
     } catch (error) { if (current()) message(target, error.message, true); }
   }
   function showDecisionResult(result) {
-    const target = byId("decision-result");
-    judgment(target, result);
-    if (!result.draft_id && !result.run_id) return;
-
-    const actions = element("div", null, "actions");
-    const button = element("button", result.run_id ? "提交反馈" : "保存本次结果", "subtle");
-    const notice = element("p", null, "status");
-    notice.setAttribute("role", "status");
+    byId("decision-result-panel").hidden = false;
+    judgment(byId("decision-result"), result);
+    const actions = byId("decision-result-actions");
+    const feedback = byId("decision-feedback");
+    actions.replaceChildren();
+    feedback.replaceChildren();
+    status("decision-save-status", "");
+    if (result.run_id) {
+      status("decision-save-status", "结果已保存。", "success");
+      const form = showFeedback(feedback, result.run_id);
+      const button = element("button", "填写反馈", "subtle");
+      button.type = "button";
+      button.addEventListener("click", () => form.elements.title.focus());
+      actions.append(button);
+      return;
+    }
+    if (!result.draft_id) return;
+    status("decision-save-status", "保存结果后可填写反馈。");
+    const button = element("button", "保存本次结果", "primary");
     button.type = "button";
-    actions.append(button, notice);
-    target.prepend(actions);
+    actions.append(button);
     button.addEventListener("click", async () => {
-      if (result.run_id) {
-        navigate("history", result.run_id);
-        return;
-      }
       button.disabled = true;
-      notice.textContent = "正在保存…";
+      status("decision-save-status", "正在保存…");
       try {
         const saved = await api("/decisions/drafts/" + result.draft_id + "/save", {authorize_save: true});
-        if (actions.isConnected) {
-          showDecisionResult(saved);
-          status("decision-status", "结果已保存。可直接提交反馈。", "success");
-        }
+        if (!button.isConnected) return;
+        const restoreFocus = !byId("view-decision").hidden &&
+          [button, document.body].includes(document.activeElement);
+        showDecisionResult(saved);
+        if (restoreFocus) actions.querySelector("button").focus();
       } catch (error) {
-        notice.textContent = error.message;
-        notice.dataset.state = "error";
+        if (!button.isConnected) return;
+        const text = error.code === "decision_draft_unavailable" ? "本次未保存结果已不可用。请核对问题后重新运行。"
+          : error.code === "forbidden" ? "当前无法保存。请检查系统运维中的认知进化开关。" : error.message;
+        status("decision-save-status", text, "error");
       } finally {
         button.disabled = false;
       }
@@ -263,45 +298,41 @@ export function createDecisions(navigate) {
       authorize_save: save, authorize_model: checked(form, "consent")};
     if (save) payload.request_id = revisionKey(form, payload);
     payload.submission_id = crypto.randomUUID();
+    form.elements.consent.checked = false;
     state.abort = new AbortController();
     byId("cancel-decision").hidden = false;
     status("decision-status", "正在运行决策…");
     try {
       const result = await api("/decisions", payload, state.abort.signal);
       if (!current() || state.abort.signal.aborted) return;
+      if (save) form.elements.save.checked = false;
       showDecisionResult(result);
-      status("decision-status", result.run_id ? "结果已保存。可在决策历史中查看。" : "决策完成。问题可在提问记录中查看。", "success");
+      status("decision-status", "");
+      if (!byId("view-decision").hidden) byId("decision-result-title").focus();
     } finally {
       if (current()) {
         state.abort = null; byId("cancel-decision").hidden = true;
       }
     }
-  }, (error) => status("decision-status", error.name === "AbortError" ? "已停止等待。可在提问记录中核对提交情况。" : error.message, "error"));
+  }, (error) => {
+    const text = error.name === "AbortError" ? "已停止等待。可在提问记录中核对提交情况。"
+      : error.code === "forbidden" ? "当前无法运行。请检查系统运维中的模型授权与相关功能开关。" : error.message;
+    status("decision-status", text, "error");
+  });
   byId("cancel-decision").addEventListener("click", () => state.abort?.abort());
   byId("history-next").addEventListener("click", () => history(state.next ?? 0));
-  bindForm("feedback-form", async (form, current) => {
-    if (!state.run) return;
-    const payload = {title: formValue(form, "title"), feedback: formValue(form, "feedback"), occurred_on: formValue(form, "occurred_on"),
-      confirmed: checked(form, "confirmed"), run_id: state.run};
-    payload.request_id = revisionKey(form, payload);
-    const result = await api("/feedback", payload);
-    if (!current()) return;
-    status("feedback-status", "已保存反馈。", "success");
-    const open = byId("open-feedback");
-    open.hidden = false;
-    open.onclick = () => navigate("feedback", result.id);
-  }, (error) => status("feedback-status", error.message, "error"), () => latest("feedback-save"));
-
 
   function reset() {
     state.abort?.abort();
     state.abort = null;
-    state.run = state.next = null;
+    state.historyRun = state.next = null;
     status("decision-status", "");
-    status("feedback-status", "");
+    status("decision-save-status", "");
     byId("cancel-decision").hidden = true;
+    byId("decision-options").open = false;
+    byId("decision-result-panel").hidden = true;
+    for (const id of ["decision-result", "decision-result-actions", "decision-feedback", "history-feedback"]) clear(byId(id));
     byId("history-next").hidden = true;
-    byId("open-feedback").onclick = null;
   }
   return {history, loadHistoryDetail, renderHistoryList, reset};
 }

@@ -75,7 +75,15 @@ main { min-width: 0; }
 .metric strong { font-size: clamp(17px, 2vw, 25px); overflow-wrap: anywhere; line-height: 1.22; }
 .metric small { font-size: 11px; }
 .columns { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.decision-columns { grid-template-columns: minmax(300px, .85fr) minmax(0, 1.15fr); }
+.decision-workflow { max-width: 860px; margin-inline: auto; }
+.decision-workflow > .panel + .panel { margin-top: 16px; }
+#decision-options { margin-top: 0; }
+#decision-options .form-stack { margin-top: 10px; }
+.decision-result-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.decision-result-footer:not(:has(button)) { padding: 0; border: 0; margin: 0; }
+#decision-result-title, #decision-feedback [name="title"] { scroll-margin-top: 85px; }
+#decision-status:empty, #decision-save-status:empty, #decision-feedback .status:empty,
+#history-feedback .status:empty { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
 .section-head { margin-bottom: 12px; }
 .section-head h2, .section-head .eyebrow { margin-bottom: 0; }
 .list { display: grid; min-width: 0; margin-bottom: 8px; }

@@ -62,8 +62,8 @@ export function revisionKey(form, payload) {
   state.receipt.set(form, {signature, key});
   return key;
 }
-export function bindForm(id, run, onError, guard = sessionGuard) {
-  const form = byId(id);
+export function bindForm(formOrId, run, onError, guard = sessionGuard) {
+  const form = typeof formOrId === "string" ? byId(formOrId) : formOrId;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = form.querySelector("button[type='submit'],button:not([type])");
