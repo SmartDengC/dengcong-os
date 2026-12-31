@@ -89,6 +89,7 @@ defineExpose({ setCurrentRow });
           fixed="right"
           align="center"
           header-align="center"
+          class-name="mold-action-col"
         >
           <template #default="{ row }">
             <slot name="action" :row="row">
@@ -205,11 +206,58 @@ defineExpose({ setCurrentRow });
 }
 
 .mold-table-body {
+  --mold-scrollbar-lane: 10px;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding-right: var(--mold-scrollbar-lane);
+}
+
+/* Keep the vertical scrollbar in the reserved outer lane so it never overlays fixed-right actions. */
+.mold-table-body :deep(.el-table),
+.mold-table-body :deep(.el-table__inner-wrapper),
+.mold-table-body :deep(.el-table__body-wrapper),
+.mold-table-body :deep(.el-scrollbar) {
+  overflow: visible;
+  min-height: 0;
+}
+
+.mold-table-body :deep(.el-table__body-wrapper) {
+  display: flex;
+  flex-direction: column;
+}
+
+.mold-table-body :deep(.el-scrollbar) {
+  flex: 1;
+  height: 100%;
+}
+
+.mold-table-body :deep(.el-scrollbar__wrap) {
+  height: 100%;
+  min-height: 0;
+}
+
+.mold-table-body :deep(.el-table__header-wrapper) {
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.mold-table-body :deep(.el-scrollbar__bar.is-vertical) {
+  right: calc(var(--mold-scrollbar-lane) * -1 + 2px);
+  width: 6px;
+}
+
+.mold-table-body :deep(.el-scrollbar__bar.is-horizontal) {
+  left: 0;
+  right: 0;
+}
+
+.mold-table-body :deep(.mold-action-col .cell) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .mold-pagination {
