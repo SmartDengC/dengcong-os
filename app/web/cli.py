@@ -14,13 +14,14 @@ from app.application import services
 from app.cognition.repository import safe_absolute
 from app.cognition.service import PublicationError
 from app.ops.health import backup_manifest, status
+from app.time_format import format_timestamps
 from app.web.operations import SCHEMA_REVISION, migrate, pending, reconcile
 from app.web.security import WebConfig, WebError
 from app.web.server import LOGGER, create_app
 
 
 def _write(value):
-    print(json.dumps(value, ensure_ascii=False, indent=2))
+    print(json.dumps(format_timestamps(value), ensure_ascii=False, indent=2))
 
 
 def main(argv=None):

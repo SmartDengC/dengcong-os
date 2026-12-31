@@ -3,12 +3,13 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.cognition.repository import canonical, digest
 from app.evolution.service import EvolutionError, _redact, _reject_review_instructions
+from app.time_format import parse_beijing_time
 
 Purpose = Literal["development", "holdout", "prospective"]
 ContextMode = Literal["cognition_only", "frozen_context"]
@@ -19,6 +20,7 @@ Long = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 OptionID = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9]{0,7}$")]
 EvidenceID = Annotated[str, StringConstraints(pattern=r"^[CMK][1-9][0-9]{0,2}$")]
 Score = Annotated[int, Field(strict=True, ge=0, le=2)]
+EvaluationTimestamp = Annotated[AwareDatetime, BeforeValidator(parse_beijing_time)]
 
 
 class EvaluationError(ValueError):
@@ -105,7 +107,7 @@ class Label(Contract):
     conditions: list[Short] = Field(default_factory=list, max_length=8)
     forbidden_generalizations: list[Short] = Field(default_factory=list, max_length=8)
     answer_variants: list[Short] = Field(default_factory=list, max_length=10)
-    decided_at: AwareDatetime | None = None
+    decided_at: EvaluationTimestamp | None = None
     saw_prediction: bool = False
 
     def validate_for(self, problem: BlindCase) -> None:
@@ -121,7 +123,7 @@ class CaseInput(Contract):
     purpose: Purpose
     group_id: Key
     category: Short
-    scenario_at: AwareDatetime
+    scenario_at: EvaluationTimestamp
     problem: BlindCase
     label: Label | None = None
     known_contaminated: bool = False
@@ -132,8 +134,8 @@ class FrozenEvidence(Contract):
     origin_id: Key
     group_id: Key
     derived_from: list[Key] = Field(default_factory=list, max_length=12)
-    occurred_at: AwareDatetime
-    available_at: AwareDatetime
+    occurred_at: EvaluationTimestamp
+    available_at: EvaluationTimestamp
     text: Long
 
 

@@ -33,6 +33,7 @@ from app.evolution.service import _redact, require_evolution, safe_text
 from app.evolution.store import EvolutionError
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.ops.health import status
+from app.time_format import format_timestamps
 from app.web.dev_sync import dev_sync_status, sync_prod_to_dev
 from app.web.operations import Journal, delete_question, list_questions, record_question, update_question
 from app.web.security import Security, WebConfig, WebError, forbidden
@@ -184,7 +185,7 @@ def safe_payload(value):
 
 def output(value, status_code=200):
     try:
-        result = JSONResponse(safe_payload(value), status_code=status_code)
+        result = JSONResponse(safe_payload(format_timestamps(value)), status_code=status_code)
     except (TypeError, ValueError):
         raise WebError(503, "invalid_response", "依赖返回了无法展示的数据。") from None
     if len(result.body) > MAX_RESPONSE:

@@ -13,10 +13,11 @@ from app.evolution.graph import propose
 
 from app.evolution.service import checked_id, configured_store, current_snapshot, require_evolution, safe_text
 from app.evolution.store import EvolutionError
+from app.time_format import format_timestamps
 
 
 def _show(value: dict) -> None:
-    print(json.dumps(value, ensure_ascii=False, indent=2))
+    print(json.dumps(format_timestamps(value), ensure_ascii=False, indent=2))
 
 
 def main(argv: list[str] | None = None) -> int:

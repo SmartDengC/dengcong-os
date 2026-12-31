@@ -1,19 +1,22 @@
 """Workbench schema, question history, and the ledger for explicit writes."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, Index, String, inspect, select, update
+from sqlalchemy import CheckConstraint, Date, DateTime, Index, String, inspect, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore
+from app.database import BusinessRecordColumns
 from app.evolution.service import save_decision
 from app.evolution.store import _time
 from app.memory.service import Memory, serialize
+from app.time_format import format_beijing_time
 from app.web.security import WebError
 
-SCHEMA_REVISION = 3
+SCHEMA_REVISION = 5
+QUESTION_ACTOR = "local_web_session"
 
 
 class WebBase(DeclarativeBase):
@@ -44,12 +47,65 @@ class WebOperation(WebBase):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class WebQuestion(WebBase):
+class WebQuestion(BusinessRecordColumns, WebBase):
     __tablename__ = "web_questions"
-    __table_args__ = (Index("ix_web_questions_created_at_id", "created_at", "id"),)
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    question: Mapped[str | None] = mapped_column(String(2000))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index("ix_web_questions_created_at_sequence_id", "CREATE_TIME", "SEQUENCE", "ID"),)
+    question: Mapped[str | None] = mapped_column("QUESTION", String(2000))
+    plan_date: Mapped[date | None] = mapped_column("PLAN_DATE", Date)
+
+
+def _migrate_question_revision_four(bind):
+    # The old schema uses a NULL question to mark deleted submissions.
+    for statement in (
+        'RENAME COLUMN id TO "ID"',
+        'RENAME COLUMN question TO "QUESTION"',
+        'RENAME COLUMN created_at TO "CREATE_TIME"',
+        'ADD COLUMN "ENABLE" INTEGER NOT NULL DEFAULT 1',
+        'ADD COLUMN "SEQUENCE" INTEGER NOT NULL DEFAULT 0',
+        'ADD COLUMN "REMARK" TEXT',
+        'ADD COLUMN "UPDATE_TIME" TIMESTAMP WITH TIME ZONE',
+        'ADD COLUMN "CREATE_USER" VARCHAR(64)',
+        'ADD COLUMN "UPDATE_USER" VARCHAR(64)',
+        'ADD COLUMN "DELETED" INTEGER NOT NULL DEFAULT 0',
+        'ADD COLUMN "PLAN_DATE" DATE',
+    ):
+        bind.exec_driver_sql(f"ALTER TABLE web_questions {statement}")
+    bind.exec_driver_sql(
+        'UPDATE web_questions SET "UPDATE_TIME" = "CREATE_TIME", '
+        '"DELETED" = CASE WHEN "QUESTION" IS NULL THEN 1 ELSE 0 END'
+    )
+
+
+def _migrate_question_revision_five(bind):
+    # Keep submission order inside a second after dropping subsecond precision.
+    if bind.dialect.name == "postgresql":
+        bind.exec_driver_sql(
+            'UPDATE web_questions SET "SEQUENCE" = MOD(EXTRACT(MICROSECONDS FROM "CREATE_TIME")::integer, 1000000) '
+            'WHERE "SEQUENCE" = 0'
+        )
+        bind.exec_driver_sql(
+            'ALTER TABLE web_questions '
+            'ALTER COLUMN "CREATE_TIME" TYPE TIMESTAMP(0) WITHOUT TIME ZONE '
+            """USING date_trunc('second', "CREATE_TIME" AT TIME ZONE 'Asia/Shanghai'), """
+            'ALTER COLUMN "UPDATE_TIME" TYPE TIMESTAMP(0) WITHOUT TIME ZONE '
+            """USING date_trunc('second', "UPDATE_TIME" AT TIME ZONE 'Asia/Shanghai')"""
+        )
+    else:
+        # SQLite stored the previous UTC timestamps as text without an offset.
+        rows = bind.exec_driver_sql('SELECT "CREATE_TIME", "UPDATE_TIME", "SEQUENCE", "ID" FROM web_questions').all()
+        values = []
+        for created_at, updated_at, sequence, question_id in rows:
+            created = datetime.fromisoformat(created_at)
+            updated = format_beijing_time(datetime.fromisoformat(updated_at)) if updated_at is not None else None
+            values.append((format_beijing_time(created), updated, sequence or created.microsecond, question_id))
+        if values:
+            bind.exec_driver_sql(
+                'UPDATE web_questions SET "CREATE_TIME" = ?, "UPDATE_TIME" = ?, "SEQUENCE" = ? WHERE "ID" = ?', values,
+            )
+    bind.exec_driver_sql("DROP INDEX IF EXISTS ix_web_questions_created_at_id")
+    bind.exec_driver_sql(
+        'CREATE INDEX ix_web_questions_created_at_sequence_id ON web_questions ("CREATE_TIME", "SEQUENCE", "ID")'
+    )
 
 
 def migrate(engine) -> None:
@@ -76,6 +132,13 @@ def migrate(engine) -> None:
                         raise WebError(503, "schema_unavailable", "工作台数据库版本不受支持。")
                 else:
                     revisions = set()
+                if WebQuestion.__tablename__ in tables and 5 not in revisions:
+                    if bind.dialect.name == "sqlite":
+                        # The default sqlite driver transaction mode does not begin on DDL.
+                        bind.exec_driver_sql("BEGIN")
+                    if 4 not in revisions:
+                        _migrate_question_revision_four(bind)
+                    _migrate_question_revision_five(bind)
                 WebBase.metadata.create_all(bind, tables=[
                     WebSchema.__table__, WebOperation.__table__, AnalysisAttempt.__table__,
                     AnalysisCall.__table__, GovernanceOperation.__table__, WebQuestion.__table__,
@@ -89,14 +152,18 @@ def migrate(engine) -> None:
 
 
 def _require_question_schema(session):
-    if session.get(WebSchema, 3) is None:
+    if session.get(WebSchema, 5) is None:
         raise WebError(503, "migration_required", "请先完成提问记录的工作台迁移。")
 
 
 def record_question(engine, submission_id, question):
     with Session(engine) as session:
         _require_question_schema(session)
-        session.add(WebQuestion(id=submission_id, question=question, created_at=datetime.now(timezone.utc)))
+        now = datetime.now(timezone.utc)
+        session.add(WebQuestion(
+            id=submission_id, question=question, create_time=now, update_time=now,
+            create_user=QUESTION_ACTOR, update_user=QUESTION_ACTOR, sequence=now.microsecond,
+        ))
         try:
             session.commit()
         except IntegrityError:
@@ -109,14 +176,14 @@ def record_question(engine, submission_id, question):
 def list_questions(engine, limit, offset, query=None):
     with Session(engine) as session:
         _require_question_schema(session)
-        stmt = select(WebQuestion).where(WebQuestion.question.is_not(None))
+        stmt = select(WebQuestion).where(WebQuestion.deleted == 0)
         if query:
             stmt = stmt.where(WebQuestion.question.icontains(query, autoescape=True))
         rows = session.scalars(stmt
-                               .order_by(WebQuestion.created_at.desc(), WebQuestion.id.desc())
+                               .order_by(WebQuestion.create_time.desc(), WebQuestion.sequence.desc(), WebQuestion.id.desc())
                                .offset(offset).limit(limit + 1)).all()
         return {
-            "questions": [{"id": row.id, "question": row.question, "created_at": _time(row.created_at)}
+            "questions": [{"id": row.id, "question": row.question, "created_at": _time(row.create_time)}
                           for row in rows[:limit]],
             "next_offset": offset + limit if len(rows) > limit else None,
         }
@@ -126,8 +193,9 @@ def update_question(engine, question_id, question):
     with Session(engine) as session, session.begin():
         _require_question_schema(session)
         result = session.execute(update(WebQuestion)
-                                 .where(WebQuestion.id == question_id, WebQuestion.question.is_not(None))
-                                 .values(question=question))
+                                 .where(WebQuestion.id == question_id, WebQuestion.deleted == 0)
+                                 .values(question=question, update_time=datetime.now(timezone.utc),
+                                         update_user=QUESTION_ACTOR))
         if result.rowcount == 0:
             raise WebError(404, "not_found", "未找到提问记录。")
 
@@ -135,11 +203,13 @@ def update_question(engine, question_id, question):
 def delete_question(engine, question_id):
     with Session(engine) as session, session.begin():
         _require_question_schema(session)
-        row = session.get(WebQuestion, question_id)
-        if row is None:
-            raise WebError(404, "not_found", "未找到提问记录。")
         # Clear the text but retain the submission ID so a delayed retry cannot restore it.
-        row.question = None
+        result = session.execute(update(WebQuestion)
+                                 .where(WebQuestion.id == question_id, WebQuestion.deleted == 0)
+                                 .values(question=None, deleted=1, update_time=datetime.now(timezone.utc),
+                                         update_user=QUESTION_ACTOR))
+        if result.rowcount == 0 and session.get(WebQuestion, question_id) is None:
+            raise WebError(404, "not_found", "未找到提问记录。")
 
 
 def pending(engine) -> list[dict]:

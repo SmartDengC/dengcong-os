@@ -129,9 +129,31 @@ def sync_prod_to_dev(services) -> dict:
     started = monotonic()
     source_url = os.environ["DENGCONG_PROD_DATABASE_URL"].strip()
     target_url = os.environ["DENGCONG_DATABASE_URL"].strip()
+    tables_synced, rows_synced = _sync_database(source_url, target_url)
+    _sync_cognition_repo(os.environ["DENGCONG_COGNITION_REPO"].strip())
+
+    try:
+        version_info = services.publication_factory().doctor()
+    except Exception:
+        raise WebError(503, "sync_verify_failed", "数据已同步，但本地认知仓库一致性校验未通过。") from None
+    if version_info.get("status") != "ok":
+        raise WebError(503, "sync_verify_failed", "数据已同步，但本地认知状态异常，请刷新健康检查。")
+
+    return {
+        "ok": True,
+        "target_db": info["target_db"],
+        "tables_synced": tables_synced,
+        "rows_synced": rows_synced,
+        "version_number": version_info.get("version_number"),
+        "git_commit": (version_info.get("git_commit") or "")[:12],
+        "duration_ms": round((monotonic() - started) * 1000),
+    }
+
+
+def _sync_database(source_url: str, target_url: str) -> tuple[int, int]:
     target_db = _db_name(target_url)
     source_db = _db_name(source_url)
-    if target_db == PROD_DB_NAME or target_db == source_db:
+    if not target_db or target_db != _allowed_dev_db() or target_db == source_db:
         raise WebError(403, "forbidden", "已拒绝：目标数据库不能是生产库。")
 
     # Reflect schema & FK order from source (read-only).
@@ -148,8 +170,15 @@ def sync_prod_to_dev(services) -> dict:
         src_engine.dispose()
         dst_engine.dispose()
 
-    src_tables = {table.name for table in src_meta.sorted_tables}
-    dst_tables = {table.name for table in dst_meta.sorted_tables}
+    def schema_columns(metadata, dialect):
+        return {
+            table.name: {column.name: (column.type.compile(dialect=dialect), column.computed is not None)
+                         for column in table.columns}
+            for table in metadata.tables.values()
+        }
+
+    src_tables = schema_columns(src_meta, src_engine.dialect)
+    dst_tables = schema_columns(dst_meta, dst_engine.dialect)
     if not src_tables:
         raise WebError(503, "source_empty", "生产库未检测到数据表，已取消同步。")
     if src_tables != dst_tables:
@@ -158,7 +187,15 @@ def sync_prod_to_dev(services) -> dict:
             "生产库与测试库表结构不一致，请先对齐表结构或使用本地脚本全量重建。",
         )
 
-    ordered = [table.name for table in src_meta.sorted_tables]
+    # COPY binary values are positional. Use the same named columns even if a
+    # migrated table and a freshly created table have different physical orders.
+    ordered = {
+        table.name: sql.SQL("{} ({})").format(
+            sql.Identifier("public", table.name),
+            sql.SQL(", ").join(sql.Identifier(column.name) for column in table.columns if column.computed is None),
+        )
+        for table in src_meta.sorted_tables
+    }
     rows_synced = 0
     try:
         with psycopg.connect(_psycopg_url(source_url), connect_timeout=10) as sconn:
@@ -167,10 +204,9 @@ def sync_prod_to_dev(services) -> dict:
                 with sconn.cursor() as scur:
                     scur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                     snapshots: dict[str, bytes] = {}
-                    for name in ordered:
-                        quoted = sql.Identifier(name)
+                    for name, columns in ordered.items():
                         buf = bytearray()
-                        with scur.copy(sql.SQL("COPY {} TO STDOUT (FORMAT BINARY)").format(quoted)) as cp:
+                        with scur.copy(sql.SQL("COPY {} TO STDOUT (FORMAT BINARY)").format(columns)) as cp:
                             for chunk in cp:
                                 buf.extend(chunk)
                         snapshots[name] = bytes(buf)
@@ -178,36 +214,20 @@ def sync_prod_to_dev(services) -> dict:
         with psycopg.connect(_psycopg_url(target_url), connect_timeout=10) as dconn:
             with dconn.transaction():
                 with dconn.cursor() as dcur:
-                    truncate_list = sql.SQL(", ").join(sql.Identifier(name) for name in ordered)
+                    dcur.execute("SELECT current_database()")
+                    if dcur.fetchone() != (target_db,):
+                        raise WebError(403, "forbidden", "实际连接的数据库与允许的测试库不符，已取消同步。")
+                    truncate_list = sql.SQL(", ").join(sql.Identifier("public", name) for name in ordered)
                     dcur.execute(
                         sql.SQL("TRUNCATE TABLE {} RESTART IDENTITY CASCADE").format(truncate_list),
                     )
-                    for name in ordered:
-                        quoted = sql.Identifier(name)
-                        with dcur.copy(sql.SQL("COPY {} FROM STDIN (FORMAT BINARY)").format(quoted)) as cp:
+                    for name, columns in ordered.items():
+                        with dcur.copy(sql.SQL("COPY {} FROM STDIN (FORMAT BINARY)").format(columns)) as cp:
                             cp.write(snapshots[name])
-                        dcur.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(quoted))
+                        dcur.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier("public", name)))
                         row = dcur.fetchone()
                         rows_synced += int(row[0]) if row else 0
     except psycopg.Error:
         raise WebError(503, "db_sync_failed", "数据库同步失败，测试库事务已回滚。", retryable=True) from None
 
-    _sync_cognition_repo(os.environ["DENGCONG_COGNITION_REPO"].strip())
-
-    # Dispose any cached connections on the workbench engine before verifying.
-    try:
-        version_info = services.publication_factory().doctor()
-    except Exception:
-        raise WebError(503, "sync_verify_failed", "数据已同步，但本地认知仓库一致性校验未通过。") from None
-    if version_info.get("status") != "ok":
-        raise WebError(503, "sync_verify_failed", "数据已同步，但本地认知状态异常，请刷新健康检查。")
-
-    return {
-        "ok": True,
-        "target_db": target_db,
-        "tables_synced": len(ordered),
-        "rows_synced": rows_synced,
-        "version_number": version_info.get("version_number"),
-        "git_commit": (version_info.get("git_commit") or "")[:12],
-        "duration_ms": round((monotonic() - started) * 1000),
-    }
+    return len(ordered), rows_synced

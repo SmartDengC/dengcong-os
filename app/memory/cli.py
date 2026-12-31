@@ -8,6 +8,7 @@ import yaml
 from sqlalchemy import text
 
 from app.memory.service import MemoryStore, configured_engine
+from app.time_format import format_timestamps
 
 
 def import_decision(store: MemoryStore, path: Path) -> dict:
@@ -49,7 +50,7 @@ def main():
         result = store.add(kind='experience', title=args.title, body=args.body, source='owner_cli', occurred_on=args.date)
     else:
         result = store.search(args.query, kind=args.kind)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(format_timestamps(result), ensure_ascii=False, indent=2))
 
 
 if __name__ == '__main__':

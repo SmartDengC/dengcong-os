@@ -13,6 +13,7 @@ from app.cognition.service import PublicationError
 from app.evaluation import calibration, dataset, runner, scoring
 from app.evaluation.models import CaseInput, EvaluationError, FrozenEvidence, Label, Rubric, fingerprint
 from app.evaluation.store import configured_evaluation, reason_text, require_evaluation, require_model_calls
+from app.time_format import format_timestamps
 
 WRITES = {
     "init", "import-decision", "import-case", "confirm-case", "create-dataset", "freeze-dataset",
@@ -21,7 +22,7 @@ WRITES = {
 
 
 def _print(value: dict) -> None:
-    print(terminal_text(json.dumps(value, ensure_ascii=False, indent=2)))
+    print(terminal_text(json.dumps(format_timestamps(value), ensure_ascii=False, indent=2)))
 
 
 def _terminal() -> None:

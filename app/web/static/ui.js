@@ -4,7 +4,18 @@ export const labels = {active: "生效中", published_pending_activation: "待�
   pending_review: "待审核", approved_pending_publication: "待发布", published: "曾发布", rejected: "已拒绝", stale: "已过期"};
 export const mode = (id) => id === "twin" ? "数字分身" : "辅助决策";
 export const short = (text) => text ? String(text).slice(0, 12) : "—";
-export const time = (text) => text ? new Date(text).toLocaleString("zh-CN", {hour12: false}) : "—";
+const localDateTime = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+const beijingFormatter = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+export function time(text) {
+  if (!text) return "—";
+  if (localDateTime.test(text)) return text;
+  const timestamp = /T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(text) ? text + "Z" : text;
+  const date = new Date(timestamp);
+  return Number.isNaN(date.valueOf()) ? "—" : beijingFormatter.format(date);
+}
 export function element(tag, text, classname) {
   const node = document.createElement(tag);
   if (text !== undefined && text !== null) node.textContent = String(text);

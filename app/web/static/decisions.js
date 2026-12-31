@@ -193,7 +193,7 @@ export function createDecisions(navigate) {
     const form = byId("decision-feedback-template").content.firstElementChild.cloneNode(true);
     const notice = form.querySelector("[role='status']");
     const open = form.querySelector("button[type='button']");
-    form.elements.occurred_on.value = new Intl.DateTimeFormat("sv-SE").format(new Date());
+    form.elements.occurred_on.value = time(new Date().toISOString()).slice(0, 10);
     target.replaceChildren(form);
     bindForm(form, async (form, current) => {
       const payload = {title: formValue(form, "title"), feedback: formValue(form, "feedback"),

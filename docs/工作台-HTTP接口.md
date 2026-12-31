@@ -13,6 +13,8 @@
 
 ## 端点
 
+时间字段使用北京时间（Asia/Shanghai），格式为 `YYYY-MM-DD HH:mm:ss`。纯日期字段（例如 `occurred_on`）使用 `YYYY-MM-DD`。
+
 | 方法 | 路径 | 参数及返回 |
 | --- | --- | --- |
 | GET | /health/live | 仅 status。无需会话。 |

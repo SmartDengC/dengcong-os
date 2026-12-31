@@ -11,10 +11,11 @@ from app.cognition.patch import diff_text, terminal_text
 from app.cognition.publication import configured_service, version_metadata
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
+from app.time_format import format_timestamps
 
 
 def _print(data: dict) -> None:
-    print(terminal_text(json.dumps(data, ensure_ascii=False, indent=2)))
+    print(terminal_text(json.dumps(format_timestamps(data), ensure_ascii=False, indent=2)))
 
 
 def _identifier(value: str) -> str:
