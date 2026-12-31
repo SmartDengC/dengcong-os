@@ -6,6 +6,7 @@ import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Literal
@@ -537,7 +538,18 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         limit = number(request, "limit", 20, 1, 100)
         offset = number(request, "offset", 0, 0, 99_999_999)
         query = parameter(request, "q", required=False)
-        return output(await asyncio.to_thread(lambda: list_questions(services.engine_factory(), limit, offset, query)))
+        date_values = request.query_params.getlist("date")
+        created_on = None
+        if date_values:
+            if len(date_values) != 1 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date_values[0]):
+                raise invalid()
+            try:
+                created_on = date.fromisoformat(date_values[0])
+            except ValueError:
+                raise invalid() from None
+        return output(await asyncio.to_thread(
+            lambda: list_questions(services.engine_factory(), limit, offset, query, created_on=created_on),
+        ))
 
     async def edit_question(request):
         data = await body(request, EditQuestion)

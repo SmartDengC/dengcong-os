@@ -1,7 +1,7 @@
 """Workbench schema, question history, and the ledger for explicit writes."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import CheckConstraint, Date, DateTime, Index, String, inspect, select, update
+from sqlalchemy import CheckConstraint, Date, DateTime, Index, String, func, inspect, literal, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
@@ -12,7 +12,7 @@ from app.database import BusinessRecordColumns
 from app.evolution.service import save_decision
 from app.evolution.store import _time
 from app.memory.service import Memory, serialize
-from app.time_format import format_beijing_time
+from app.time_format import BEIJING, format_beijing_time
 from app.web.security import WebError
 
 SCHEMA_REVISION = 5
@@ -173,19 +173,39 @@ def record_question(engine, submission_id, question):
             raise WebError(409, "submission_already_received", "这次提问已提交，请查看提问记录。") from None
 
 
-def list_questions(engine, limit, offset, query=None):
+def _question_date_boundary(day, dialect):
+    midnight = datetime.combine(day, time.min, tzinfo=BEIJING)
+    bound = literal(midnight, type_=WebQuestion.create_time.type)
+    # Migrated SQLite rows omit the fractional suffix used by SQLAlchemy's datetime bind.
+    return func.datetime(bound) if dialect == "sqlite" else bound
+
+
+def list_questions(engine, limit, offset, query=None, *, created_on: date | None = None):
     with Session(engine) as session:
         _require_question_schema(session)
-        stmt = select(WebQuestion).where(WebQuestion.deleted == 0)
+        conditions = [WebQuestion.deleted == 0]
         if query:
-            stmt = stmt.where(WebQuestion.question.icontains(query, autoescape=True))
-        rows = session.scalars(stmt
-                               .order_by(WebQuestion.create_time.desc(), WebQuestion.sequence.desc(), WebQuestion.id.desc())
-                               .offset(offset).limit(limit + 1)).all()
+            conditions.append(WebQuestion.question.icontains(query, autoescape=True))
+        if created_on is not None:
+            dialect = engine.dialect.name
+            conditions.append(WebQuestion.create_time >= _question_date_boundary(created_on, dialect))
+            if created_on < date.max:
+                following_day = created_on + timedelta(days=1)
+                conditions.append(WebQuestion.create_time < _question_date_boundary(following_day, dialect))
+
+        ordered = (WebQuestion.create_time.desc(), WebQuestion.sequence.desc(), WebQuestion.id.desc())
+        page = (select(WebQuestion.id, WebQuestion.question, WebQuestion.create_time, WebQuestion.sequence)
+                .where(*conditions).order_by(*ordered).offset(offset).limit(limit + 1).subquery())
+        totals = select(func.count().label("total")).select_from(WebQuestion).where(*conditions).subquery()
+        # One statement gives the count and page the same snapshot, including when the page is empty.
+        result = session.execute(select(page, totals.c.total).select_from(totals.outerjoin(page, true()))
+                                 .order_by(page.c.create_time.desc(), page.c.sequence.desc(), page.c.id.desc())).all()
+        rows = [row for row in result if row.id is not None]
         return {
             "questions": [{"id": row.id, "question": row.question, "created_at": _time(row.create_time)}
                           for row in rows[:limit]],
             "next_offset": offset + limit if len(rows) > limit else None,
+            "total": result[0].total,
         }
 
 
