@@ -37,9 +37,9 @@ let listRequestSeq = 0;
 let detailRequestSeq = 0;
 
 const columns = [
-  { key: "mode", title: "模式", width: 108, tooltip: false },
-  { key: "created_at", title: "创建时间", width: 168, tooltip: false },
-  { key: "run_id", title: "运行 / 认知版本", minWidth: 118 },
+  { key: "mode", title: "模式", width: 96, tooltip: false },
+  { key: "created_at", title: "创建时间", width: 152, tooltip: false },
+  { key: "run_id", title: "运行 / 认知版本", minWidth: 214, tooltip: false },
 ];
 
 const hasActiveFilters = computed(
@@ -305,7 +305,7 @@ onMounted(() => {
           :loading="listLoading"
           :error="listError"
           :page="pageState"
-          :action-width="74"
+          :action-width="88"
           highlight-current-row
           :empty-text="hasActiveFilters ? '当前筛选条件下没有匹配记录' : '没有已保存的决策。'"
           :empty-subtext="
@@ -335,24 +335,38 @@ onMounted(() => {
           </template>
 
           <template #cell-run_id="{ row }">
-            <div class="flex flex-col gap-0.5 min-w-0">
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="mold-code-cell mold-tabular w-fit">
+            <div class="dc-run-version-cell">
+              <div class="dc-id-pair">
+                <span class="dc-sr-only">运行 ID </span>
+                <span
+                  class="mold-code-cell mold-tabular dc-run-id"
+                  :title="`运行 ID：${row.run_id}`"
+                >
                   {{ shortId(row.run_id, 12) }}
                 </span>
+                <span class="dc-id-sep" aria-hidden="true">/</span>
+                <span class="dc-sr-only">认知版本 </span>
                 <span
-                  v-if="feedbackByRun[row.run_id]"
-                  class="mold-pill is-warning !py-0 !px-1.5 !text-11px"
+                  v-if="row.cognition_git_commit || row.cognition_hash"
+                  class="dc-version-id font-mono mold-tabular"
+                  :title="`认知版本：${row.cognition_git_commit || row.cognition_hash}`"
                 >
-                  <span class="mold-pill-dot" />
-                  {{ statusLabel(feedbackByRun[row.run_id].status) }}
+                  {{ shortId(row.cognition_git_commit || row.cognition_hash, 12) }}
+                </span>
+                <span
+                  v-else
+                  class="dc-version-id dc-version-empty"
+                  title="无认知版本"
+                >
+                  —
                 </span>
               </div>
               <span
-                v-if="row.cognition_git_commit || row.cognition_hash"
-                class="text-11.5px text-[var(--mold-text-muted)] font-mono truncate"
+                v-if="feedbackByRun[row.run_id]"
+                class="mold-pill is-warning !py-0 !px-1.5 !text-11px shrink-0"
               >
-                {{ shortId(row.cognition_git_commit || row.cognition_hash, 12) }}
+                <span class="mold-pill-dot" />
+                {{ statusLabel(feedbackByRun[row.run_id].status) }}
               </span>
             </div>
           </template>
@@ -381,7 +395,7 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(410px, 46%) minmax(0, 54%);
+  grid-template-columns: minmax(430px, 48.5%) minmax(0, 51.5%);
   gap: 14px;
   overflow: hidden;
 }
@@ -427,10 +441,66 @@ onMounted(() => {
 .mold-table-card {
   flex: 1;
   min-height: 0;
-  padding: 14px 16px 12px;
+  padding: 14px 12px 12px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.mold-table-card :deep(.mold-table .el-table__cell .cell) {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.dc-run-version-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.dc-id-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.dc-run-id {
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+
+.dc-id-sep {
+  color: var(--mold-border-strong);
+  font-size: 11.5px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.dc-version-id {
+  font-size: 11.5px;
+  color: var(--mold-text-secondary);
+  flex-shrink: 0;
+}
+
+.dc-version-empty {
+  color: var(--mold-text-muted);
+}
+
+.dc-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .mold-card-toolbar {
