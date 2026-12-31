@@ -484,6 +484,20 @@
           </form>
         </section>
 
+        <section id="dev-sync-panel" class="panel separated-panel" aria-labelledby="dev-sync-title" hidden>
+          <div class="section-head">
+            <div>
+              <h2 id="dev-sync-title">测试数据同步</h2>
+              <p class="form-hint">以生产库为基准，覆盖当前测试数据库及本地认知仓库（仅本地开发环境可用，不会写入生产）。</p>
+            </div>
+            <span id="dev-sync-target" class="pill" data-tone="info">dengcong-os-dev</span>
+          </div>
+          <div class="actions">
+            <button id="dev-sync-run" class="primary" type="button">同步生产数据到测试库</button>
+          </div>
+          <p id="dev-sync-status" class="status" role="status"></p>
+        </section>
+
         <div class="columns separated-panel">
           <section class="panel">
             <h2>只读健康检查</h2>

@@ -33,6 +33,7 @@ from app.evolution.service import _redact, require_evolution, safe_text
 from app.evolution.store import EvolutionError
 from app.knowledge.supermew import KnowledgeUnavailable
 from app.ops.health import status
+from app.web.dev_sync import dev_sync_status, sync_prod_to_dev
 from app.web.operations import Journal, delete_question, list_questions, record_question, update_question
 from app.web.security import Security, WebConfig, WebError, forbidden
 from app.web.speech import MAX_SPEECH_TEXT, synthesize_mimo
@@ -122,6 +123,10 @@ class ModelConfigUpdate(Body):
 
 class ModelConfigTest(Body):
     authorize_test: bool = False
+
+
+class DevSyncRequest(Body):
+    confirmed: bool = False
 
 
 def invalid() -> WebError:
@@ -325,6 +330,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
     challenge_cookie = {"key": config.challenge_cookie, "path": "/api/v1/auth", **cookie_flags}
     paid = asyncio.Lock()
     speech_in_flight = asyncio.Lock()
+    dev_sync_in_flight = asyncio.Lock()
     drafts: dict[str, DecisionDraft] = {}
 
     def clear_drafts(owner):
@@ -414,6 +420,18 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
             "model": getattr(model, "model", ""),
             "latency_ms": round((monotonic() - started) * 1000),
         })
+
+    async def get_dev_sync(_request):
+        return output(await asyncio.to_thread(dev_sync_status))
+
+    async def run_dev_sync(request):
+        data = await body(request, DevSyncRequest)
+        if not data.confirmed or not dev_sync_status()["enabled"]:
+            raise forbidden()
+        if dev_sync_in_flight.locked():
+            raise WebError(429, "sync_busy", "已有数据同步任务在执行，请稍候。", retryable=True)
+        async with dev_sync_in_flight:
+            return output(await asyncio.to_thread(sync_prod_to_dev, services))
 
     async def speak(request):
         data = await body(request, Speech)
@@ -651,6 +669,8 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("POST", "/api/v1/system/model-config", update_model_config),
         ("POST", "/api/v1/system/model-config/reset", reset_model_config),
         ("POST", "/api/v1/system/model-config/test", test_model_config),
+        ("GET", "/api/v1/system/dev-sync", get_dev_sync),
+        ("POST", "/api/v1/system/dev-sync", run_dev_sync),
         ("POST", "/api/v1/speech/mimo", speak),
         ("GET", "/api/v1/decisions", decisions), ("GET", "/api/v1/decisions/{id}", decision_detail),
         ("POST", "/api/v1/decisions", decide), ("POST", "/api/v1/decisions/drafts/{id}/save", save_decision_draft),

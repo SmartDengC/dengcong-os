@@ -461,7 +461,7 @@ main { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; }
 .decision-result-footer:not(:has(button)) { padding: 0; border: 0; margin: 0; }
 #decision-result-title, #decision-feedback [name="title"] { scroll-margin-top: 76px; }
 #decision-status:empty, #decision-save-status:empty, #decision-feedback .status:empty,
-#history-feedback .status:empty, #model-config-status:empty {
+#history-feedback .status:empty, #model-config-status:empty, #dev-sync-status:empty {
   position: absolute;
   width: 1px;
   height: 1px;

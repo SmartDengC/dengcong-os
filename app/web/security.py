@@ -92,9 +92,9 @@ class WebConfig:
             raise ValueError("Set only one of DENGCONG_WEB_ACCESS_PASSWORD and DENGCONG_WEB_ACCESS_TOKEN")
         if password:
             # The login input's maxlength counts UTF-16 code units.
-            if (len(password) <= 8 or not password.isprintable() or password != password.strip()
-                    or len(password.encode("utf-16-le")) > 256):
-                raise ValueError("Use a printable Web login password of 9–128 characters without outer whitespace")
+            if (not 8 <= len(password) <= 20 or not password.isprintable() or password != password.strip()
+                    or len(password.encode("utf-16-le")) > 40):
+                raise ValueError("Use a printable Web login password of 8–20 characters without outer whitespace")
         elif not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) or len(set(token)) < 16:
             raise ValueError("Configure a randomly generated URL-safe Web access token")
         try:
@@ -105,10 +105,10 @@ class WebConfig:
         governance = None
         if os.getenv("DENGCONG_ENABLE_WEB_GOVERNANCE") == "1":
             credential = os.getenv("DENGCONG_WEB_GOVERNANCE_TOKEN", "")
-            short_passphrase = 6 <= len(credential) <= 20 and credential.isprintable() and credential == credential.strip()
+            short_passphrase = 8 <= len(credential) <= 20 and credential.isprintable() and credential == credential.strip()
             long_token = re.fullmatch(r"[A-Za-z0-9_-]{43,128}", credential) and len(set(credential)) >= 16
             if not (short_passphrase or long_token):
-                raise ValueError("Configure an independent Web governance passphrase (6–20 characters) or long token")
+                raise ValueError("Configure an independent Web governance passphrase (8–20 characters) or long token")
             governance = hashlib.sha256(credential.encode()).digest()
         return cls(os.getenv("DENGCONG_WEB_HOST", "127.0.0.1"), port,
                    hashlib.sha256((password or token).encode()).digest(),

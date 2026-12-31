@@ -5,3 +5,6 @@ __pycache__/
 .env
 private/
 .idea/
+
+.env.prod-backup
+tests/

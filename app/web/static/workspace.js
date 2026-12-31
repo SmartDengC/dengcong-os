@@ -31,6 +31,8 @@ function resetSession(note = "") {
   decisions.reset();
   governance.leave();
   modelConfig.reset();
+  byId("dev-sync-panel").hidden = true;
+  status("dev-sync-status", "");
   for (const id of ["recent-runs", "history-list", "proposal-list", "version-list", "evaluation-list",
                     "overview-health", "system-health", "system-flags", "cognition-version"]) clear(byId(id));
   for (const select of byId("compare-form").querySelectorAll("select")) select.replaceChildren();
@@ -137,8 +139,23 @@ async function refreshHealth() {
   clear(flags);
   meta(flags, Object.entries(data.capabilities || {}).map(([key, value]) => [capabilityNames[key] || key, value ? "启用" : "关闭"]));
 }
+async function refreshDevSync() {
+  const current = latest("dev-sync");
+  const panel = byId("dev-sync-panel");
+  try {
+    const info = await api("/system/dev-sync");
+    if (!current()) return;
+    panel.hidden = !info.enabled;
+    if (info.enabled) {
+      setText("dev-sync-target", info.target_db || "测试库");
+      byId("dev-sync-run").disabled = false;
+    }
+  } catch (_) {
+    if (current()) panel.hidden = true;
+  }
+}
 async function system() {
-  await Promise.allSettled([refreshHealth(), modelConfig.load()]);
+  await Promise.allSettled([refreshHealth(), modelConfig.load(), refreshDevSync()]);
 }
 const loaders = {overview, history, questions: questions.load, feedback: feedbackList, cognition,
   evolution: proposals, evaluation: evaluations, system};
@@ -237,6 +254,25 @@ searchResults("knowledge-form", "knowledge-results", (form) => ["/knowledge/sear
   (parent, item) => detail(parent, (item.filename || item.source_id) + (item.chunk_id ? " · " + item.chunk_id : ""),
     item.text), "知识库可用，但没有匹配片段。");
 byId("refresh").addEventListener("click", system);
+byId("dev-sync-run").addEventListener("click", async () => {
+  const button = byId("dev-sync-run");
+  if (button.disabled || !window.confirm("这将用生产库数据全量覆盖当前测试数据库及本地认知仓库（不会修改生产），确认继续？")) return;
+  const current = sessionGuard();
+  button.disabled = true;
+  status("dev-sync-status", "正在从生产库同步数据与认知仓库…");
+  try {
+    const result = await api("/system/dev-sync", {confirmed: true});
+    if (!current()) return;
+    const version = result.version_number ? ` · 正式版本 v${result.version_number}` : "";
+    status("dev-sync-status",
+      `同步完成：${result.tables_synced} 张表、${result.rows_synced} 行${version} · ${result.duration_ms} ms。`, "success");
+    await refreshHealth();
+  } catch (error) {
+    if (current()) status("dev-sync-status", error.message, "error");
+  } finally {
+    if (current()) button.disabled = false;
+  }
+});
 const sessionCheck = latest("login");
 api("/auth/session").then((value) => {
   if (!sessionCheck()) return;

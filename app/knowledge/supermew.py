@@ -34,12 +34,14 @@ class _Result(BaseModel):
 
 class SuperMewProvider:
     def __init__(self, endpoint: str, token: str, knowledge_base_id: str,
-                 *, transport: httpx.AsyncBaseTransport | None = None):
+                 *, transport: httpx.AsyncBaseTransport | None = None, allow_http: bool = False):
         url = urlsplit(endpoint)
         if not url.hostname or url.username or url.password or url.fragment or url.query:
             raise ValueError("Invalid SuperMew endpoint")
-        if url.scheme != "https" and not (url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}):
-            raise ValueError("Use HTTPS or a loopback SSH tunnel for SuperMew")
+        if url.scheme != "https" and not (
+            url.scheme == "http" and (allow_http or url.hostname in {"127.0.0.1", "localhost", "::1"})
+        ):
+            raise ValueError("Use HTTPS, a loopback SSH tunnel, or DENGCONG_ALLOW_HTTP=1 for SuperMew")
         if not token.strip() or not knowledge_base_id.strip():
             raise ValueError("SuperMew token and knowledge base ID are required")
         self.endpoint = endpoint
@@ -51,7 +53,8 @@ class SuperMewProvider:
     def from_env(cls):
         return cls(os.getenv("SUPERMEW_RETRIEVE_URL", ""),
                    os.getenv("SUPERMEW_TOKEN", ""),
-                   os.getenv("SUPERMEW_KNOWLEDGE_BASE_ID", ""))
+                   os.getenv("SUPERMEW_KNOWLEDGE_BASE_ID", ""),
+                   allow_http=os.getenv("DENGCONG_ALLOW_HTTP") == "1")
 
     async def search(self, query: str, top_k: int = 5,
                      knowledge_base_id: str | None = None) -> list[KnowledgeChunk]:
