@@ -1,26 +1,23 @@
 """Workbench schema, question history, and the ledger for explicit writes."""
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import CheckConstraint, Date, DateTime, Index, String, func, inspect, literal, select, true, update
+from sqlalchemy import CheckConstraint, DateTime, String, func, inspect, literal, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore
-from app.database import BusinessRecordColumns
 from app.evolution.service import save_decision
 from app.evolution.store import _time
 from app.memory.service import Memory, serialize
 from app.time_format import BEIJING, format_beijing_time
+from app.web.models import WebBase, WebQuestion
+from app.web.pymold_query import QueryBody, QueryCondition, apply_query_body
 from app.web.security import WebError
 
 SCHEMA_REVISION = 5
 QUESTION_ACTOR = "local_web_session"
-
-
-class WebBase(DeclarativeBase):
-    pass
 
 
 class WebSchema(WebBase):
@@ -45,13 +42,6 @@ class WebOperation(WebBase):
     object_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
-class WebQuestion(BusinessRecordColumns, WebBase):
-    __tablename__ = "web_questions"
-    __table_args__ = (Index("ix_web_questions_created_at_sequence_id", "CREATE_TIME", "SEQUENCE", "ID"),)
-    question: Mapped[str | None] = mapped_column("QUESTION", String(2000))
-    plan_date: Mapped[date | None] = mapped_column("PLAN_DATE", Date)
 
 
 def _migrate_question_revision_four(bind):
@@ -183,23 +173,30 @@ def _question_date_boundary(day, dialect):
 def list_questions(engine, limit, offset, query=None, *, created_on: date | None = None):
     with Session(engine) as session:
         _require_question_schema(session)
-        conditions = [WebQuestion.deleted == 0]
-        if query:
-            conditions.append(WebQuestion.question.icontains(query, autoescape=True))
+        conditions = [QueryCondition("deleted", "eq", 0)]
         if created_on is not None:
             dialect = engine.dialect.name
-            conditions.append(WebQuestion.create_time >= _question_date_boundary(created_on, dialect))
+            conditions.append(QueryCondition("create_time", "ge", _question_date_boundary(created_on, dialect)))
             if created_on < date.max:
                 following_day = created_on + timedelta(days=1)
-                conditions.append(WebQuestion.create_time < _question_date_boundary(following_day, dialect))
+                conditions.append(QueryCondition("create_time", "lt", _question_date_boundary(following_day, dialect)))
 
-        ordered = (WebQuestion.create_time.desc(), WebQuestion.sequence.desc(), WebQuestion.id.desc())
-        page = (select(WebQuestion.id, WebQuestion.question, WebQuestion.create_time, WebQuestion.sequence)
-                .where(*conditions).order_by(*ordered).offset(offset).limit(limit + 1).subquery())
-        totals = select(func.count().label("total")).select_from(WebQuestion).where(*conditions).subquery()
+        order_fields = ("create_time", "sequence", "id")
+        query_body = QueryBody(
+            conditions=tuple(conditions), keyword=query, keyword_fields=("question",),
+            order_by=tuple(f"-{field}" for field in order_fields),
+        )
+        filtered = apply_query_body(
+            select(WebQuestion.id, WebQuestion.question, WebQuestion.create_time, WebQuestion.sequence),
+            WebQuestion, query_body,
+        )
+        # Adapt PyMold BaseRepository.custom_query's filter-before-pagination to the existing offset API.
+        page = filtered.offset(offset).limit(limit + 1).subquery()
+        totals = (filtered.order_by(None)
+                  .with_only_columns(func.count().label("total"), maintain_column_froms=True).subquery())
         # One statement gives the count and page the same snapshot, including when the page is empty.
         result = session.execute(select(page, totals.c.total).select_from(totals.outerjoin(page, true()))
-                                 .order_by(page.c.create_time.desc(), page.c.sequence.desc(), page.c.id.desc())).all()
+                                 .order_by(*(page.c[field].desc() for field in order_fields))).all()
         rows = [row for row in result if row.id is not None]
         return {
             "questions": [{"id": row.id, "question": row.question, "created_at": _time(row.create_time)}
