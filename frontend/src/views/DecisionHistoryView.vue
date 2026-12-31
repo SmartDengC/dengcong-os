@@ -44,7 +44,7 @@ let detailRequestSeq = 0;
 const columns = [
   { key: "mode", title: "模式", width: 96, tooltip: false },
   { key: "created_at", title: "创建时间", width: 152, tooltip: false },
-  { key: "run_id", title: "运行 / 认知版本", minWidth: 214, tooltip: false },
+  { key: "run_id", title: "运行 / 认知版本", minWidth: 218, tooltip: false },
 ];
 
 const hasActiveFilters = computed(
@@ -331,7 +331,7 @@ onMounted(() => {
           :loading="listLoading"
           :error="listError"
           :page="pageState"
-          :action-width="88"
+          :action-width="84"
           highlight-current-row
           :empty-text="hasActiveFilters ? '当前筛选条件下没有匹配记录' : '没有已保存的决策。'"
           :empty-subtext="
@@ -421,7 +421,7 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(430px, 48.5%) minmax(0, 51.5%);
+  grid-template-columns: minmax(590px, 51.5%) minmax(0, 48.5%);
   gap: 14px;
   overflow: hidden;
 }
@@ -554,7 +554,7 @@ onMounted(() => {
   color: var(--mold-text-secondary);
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1180px) {
   .mold-split-page {
     grid-template-columns: 1fr;
     overflow-y: auto;
