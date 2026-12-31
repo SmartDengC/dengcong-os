@@ -9,7 +9,7 @@
 <script type="module" src="/static/workbench.js"></script>
 </head>
 <body>
-<section id="login-view" class="login" aria-labelledby="login-title">
+<section id="login-view" class="login" aria-labelledby="login-title" hidden>
   <div class="login-intro">
     <div class="brand brand-large">
       <span class="mark" aria-hidden="true">DC</span>
@@ -212,24 +212,38 @@
       </section>
 
       <section id="view-history" data-page hidden>
-        <div class="page-heading page-heading-row">
-          <div>
-            <h1>决策历史（旧版回退）</h1>
-            <p>查看已保存的决策结果、证据快照并补充本人反馈。</p>
+        <div id="history-pymold-wrap" class="pymold-history-wrap">
+          <div class="pymold-history-header">
+            <div class="pymold-history-heading">
+              <h1>决策历史</h1>
+              <span class="pymold-badge is-primary">LR-SPLIT</span>
+              <span class="pymold-badge is-neutral">PyMold Vue 3</span>
+            </div>
+            <button id="history-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
-          <button id="history-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
+          <div id="pymold-history-loading" class="panel empty" role="status">正在加载决策历史视图…</div>
+          <div id="pymold-history-mount" class="pymold-history-mount"></div>
         </div>
-        <div class="columns">
-          <section class="panel">
-            <h2>已保存运行</h2>
-            <div id="history-list" class="list"></div>
-            <button id="history-next" class="subtle" type="button" hidden>下一页</button>
-          </section>
-          <section class="panel">
-            <h2>运行详情</h2>
-            <div id="history-detail" class="empty">选择一条运行查看详情。</div>
-            <div id="history-feedback"></div>
-          </section>
+        <div id="history-legacy-wrap" hidden>
+          <div class="page-heading page-heading-row">
+            <div>
+              <h1>决策历史（旧版回退）</h1>
+              <p>查看已保存的决策结果、证据快照并补充本人反馈。</p>
+            </div>
+            <button id="history-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
+          </div>
+          <div class="columns">
+            <section class="panel">
+              <h2>已保存运行</h2>
+              <div id="history-list" class="list"></div>
+              <button id="history-next" class="subtle" type="button" hidden>下一页</button>
+            </section>
+            <section class="panel">
+              <h2>运行详情</h2>
+              <div id="history-detail" class="empty">选择一条运行查看详情。</div>
+              <div id="history-feedback"></div>
+            </section>
+          </div>
         </div>
       </section>
 

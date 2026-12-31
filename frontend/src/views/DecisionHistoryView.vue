@@ -6,6 +6,11 @@ import MoldTable from "@/components/MoldTable.vue";
 import { getDecisionRunDetail, listDecisionRuns } from "@/utils/api";
 import { formatBeijingTime, modeLabel, modeTone, shortId, statusLabel } from "@/utils/format";
 
+const props = defineProps({
+  initialRunId: { type: String, default: "" },
+  syncUrl: { type: Boolean, default: true },
+});
+
 const emit = defineEmits(["select-run"]);
 
 const tableRef = ref(null);
@@ -82,6 +87,7 @@ const pageState = computed(() => {
 });
 
 const updateUrlRunId = (runId) => {
+  if (!props.syncUrl) return;
   try {
     const url = new URL(window.location.href);
     if (runId) {
@@ -226,9 +232,29 @@ const handleFeedbackSubmitted = ({ runId, feedback }) => {
   }
 };
 
+const selectRun = (runId) => {
+  if (!runId) {
+    if (!activeRunId.value && rawRuns.value.length > 0) {
+      loadDetail(rawRuns.value[0].run_id);
+    }
+    return;
+  }
+  if (runId === activeRunId.value && activeDetail.value) {
+    emit("select-run", runId);
+    updateUrlRunId(runId);
+    selectRowHighlight(runId);
+    return;
+  }
+  loadDetail(runId);
+};
+
+const refresh = () => loadList({ pageNum: pagination.pageNum });
+
+defineExpose({ selectRun, refresh });
+
 onMounted(() => {
   const params = new URLSearchParams(window.location.search);
-  const initialRunId = params.get("run_id") || "";
+  const initialRunId = props.initialRunId || params.get("run_id") || "";
   loadList({ pageNum: 1, preferredRunId: initialRunId });
 });
 </script>

@@ -379,6 +379,91 @@ main { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; }
   flex: 1;
 }
 
+/* Embedded PyMold Vue 3 History View (seamless LR-SPLIT inside unified shell) */
+main.is-history-pymold {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+main.is-history-pymold > .footer {
+  display: none;
+}
+.content.is-history-pymold {
+  max-width: none;
+  padding: 16px clamp(16px, 2.2vw, 24px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.content.is-history-pymold > #view-history {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pymold-history-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+.pymold-history-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pymold-history-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.pymold-history-heading h1 {
+  font-size: 1.25rem;
+}
+.pymold-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.pymold-badge.is-primary {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.pymold-badge.is-neutral {
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+.pymold-history-mount {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+@media (max-width: 1080px) {
+  main.is-history-pymold {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+  .content.is-history-pymold,
+  .content.is-history-pymold > #view-history,
+  .pymold-history-wrap,
+  .pymold-history-mount {
+    overflow: visible;
+  }
+}
+
 /* Panels & Layouts */
 .panel {
   min-width: 0;
@@ -632,7 +717,7 @@ label {
   color: var(--text);
   font-size: .8125rem;
 }
-input:not([type="radio"]):not([type="checkbox"]), textarea, select {
+input:not([type="radio"]):not([type="checkbox"]):not(.el-input__inner):not(.el-select__input), textarea:not(.el-textarea__inner), select {
   min-width: 0;
   width: 100%;
   min-height: 38px;
@@ -644,7 +729,7 @@ input:not([type="radio"]):not([type="checkbox"]), textarea, select {
   font-size: .875rem;
   font-weight: 400;
 }
-input:not([type="radio"]):not([type="checkbox"]):hover, textarea:hover, select:hover {
+input:not([type="radio"]):not([type="checkbox"]):not(.el-input__inner):not(.el-select__input):hover, textarea:not(.el-textarea__inner):hover, select:hover {
   border-color: var(--line-strong);
 }
 textarea { resize: vertical; line-height: 1.55; }

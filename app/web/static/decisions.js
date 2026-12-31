@@ -327,10 +327,7 @@ export function createDecisions(navigate) {
   byId("cancel-decision").addEventListener("click", () => state.abort?.abort());
   byId("history-next").addEventListener("click", () => history(state.next ?? 0));
   byId("history-open-pymold")?.addEventListener("click", () => {
-    const target = state.historyRun
-      ? "/history?run_id=" + encodeURIComponent(state.historyRun)
-      : "/history";
-    window.location.assign(target);
+    navigate("history", state.historyRun || undefined, {legacy: false});
   });
 
   function reset() {

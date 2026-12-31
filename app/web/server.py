@@ -54,8 +54,8 @@ PYMOLD_MEDIA_TYPES = {
     ".woff2": "font/woff2",
 }
 LOGGER = logging.getLogger("dengcong.web")
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
-       "connect-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+       "font-src 'self' data:; connect-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 PYMOLD_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
               "font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SECURITY_HEADERS = {
@@ -279,6 +279,7 @@ async def until_disconnect(request, awaitable):
 
 STATIC_FILES = {
     "/": ("index.html", "text/html"),
+    "/history": ("index.html", "text/html"),
     "/history/legacy": ("index.html", "text/html"),
     "/static/workbench.css": ("workbench.css", "text/css"),
     "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -287,7 +288,7 @@ STATIC_FILES = {
         "read-aloud", "questions", "model-config",
     )},
 }
-PUBLIC = {*STATIC_FILES, "/history", "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
+PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
 
 
 def _pymold_assets() -> dict[str, tuple[Path, str]]:
@@ -306,9 +307,6 @@ def _pymold_assets() -> dict[str, tuple[Path, str]]:
         except ValueError:
             continue
         assets[f"/static/pymold/{rel}"] = (path, media_type)
-    index_file = root / "index.html"
-    if index_file.is_file() and not index_file.is_symlink():
-        assets["/history"] = (index_file, "text/html")
     return assets
 
 
@@ -352,8 +350,10 @@ class Boundary(BaseHTTPMiddleware):
                 "retryable": failure.retryable,
             }}, status_code=failure.status)
         response.headers.update(SECURITY_HEADERS)
-        if request.url.path == "/history" or request.url.path.startswith("/static/pymold/"):
+        if request.url.path.startswith("/static/pymold/"):
             response.headers["Content-Security-Policy"] = PYMOLD_CSP
+            if request.url.path.startswith("/static/pymold/assets/") and response.status_code == 200:
+                response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
         response.headers["X-Request-ID"] = request_id
         route = request.scope.get("endpoint")
         LOGGER.info(json.dumps({
@@ -709,11 +709,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     pymold_assets = _pymold_assets()
     routes = [Route(path, static_asset, methods=["GET"]) for path in STATIC_FILES]
-    routes.append(Route("/history", pymold_asset, methods=["GET"]))
     routes.extend(
         Route(path, pymold_asset, methods=["GET"])
         for path in pymold_assets
-        if path != "/history"
     )
     routes.extend(Route(path, endpoint, methods=[method]) for method, path, endpoint in (
         ("GET", "/health/live", live), ("GET", "/health/ready", ready),

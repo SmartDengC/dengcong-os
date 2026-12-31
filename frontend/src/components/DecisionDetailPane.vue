@@ -789,7 +789,7 @@ const evidenceItemHeading = (item) => {
 }
 
 .dc-block.is-highlight {
-  background: linear-gradient(180deg, #fafcff 0%, #ffffff 100%);
+  background: linear-gradient(180deg, var(--mold-surface-subtle) 0%, var(--mold-surface) 100%);
   border-color: var(--mold-primary-border);
 }
 

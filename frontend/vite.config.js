@@ -34,8 +34,19 @@ export default defineConfig(({ mode }) => {
       outDir: resolve(__dirname, "../app/web/static/pymold"),
       emptyOutDir: true,
       minify: "esbuild",
+      cssCodeSplit: false,
       rollupOptions: {
+        preserveEntrySignatures: "exports-only",
+        input: {
+          main: resolve(__dirname, "index.html"),
+          embed: resolve(__dirname, "src/embed.js"),
+        },
         output: {
+          entryFileNames: (chunkInfo) =>
+            chunkInfo.name === "embed" ? "embed.js" : "assets/[name]-[hash].js",
+          chunkFileNames: "assets/[name]-[hash].js",
+          assetFileNames: (assetInfo) =>
+            assetInfo.name === "style.css" ? "pymold.css" : "assets/[name]-[hash][extname]",
           manualChunks: {
             "vue-vendor": ["vue"],
             "element-icons": ["@element-plus/icons-vue"],

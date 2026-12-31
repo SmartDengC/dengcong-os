@@ -6,6 +6,7 @@ let expired;
 
 export function onExpired(handler) { expired = handler; }
 export function setCsrf(token) { state.csrf = token; }
+export function getCsrf() { return state.csrf; }
 export function sessionGuard() {
   const epoch = state.epoch;
   return () => epoch === state.epoch;

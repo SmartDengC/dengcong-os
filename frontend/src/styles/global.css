@@ -4,8 +4,8 @@
   box-sizing: border-box;
 }
 
-html,
-body,
+html:has(#app),
+body:has(#app),
 #app {
   margin: 0;
   padding: 0;
@@ -19,6 +19,41 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
+.pymold-embed-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  color: var(--mold-text);
+  font-family: var(--mold-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.pymold-embed-root button {
+  min-height: 0;
+}
+
+.pymold-embed-root input.el-input__inner,
+.pymold-embed-root input.el-select__input,
+.pymold-embed-root textarea.el-textarea__inner {
+  border: 0;
+  background: transparent;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+.pymold-embed-root p,
+.pymold-embed-root dd {
+  max-width: none;
+}
+
 /* Tabular numbers for codes, timestamps, counters */
 .mold-tabular {
   font-variant-numeric: tabular-nums;
@@ -26,11 +61,13 @@ body,
 
 /* Element Plus table refinements (from PyMold) */
 .mold-table.el-table {
+  --el-table-bg-color: var(--mold-surface);
+  --el-table-tr-bg-color: var(--mold-surface);
   --el-table-header-bg-color: var(--mold-surface-subtle);
   --el-table-header-text-color: var(--mold-text-secondary);
-  --el-table-row-hover-bg-color: #f8fafc;
+  --el-table-row-hover-bg-color: var(--mold-surface-subtle);
   --el-table-current-row-bg-color: var(--mold-primary-soft);
-  --el-table-border-color: #edf2f7;
+  --el-table-border-color: var(--mold-border);
   border-radius: var(--mold-radius-md);
   font-size: 13px;
 }
@@ -139,11 +176,11 @@ body,
 }
 
 .mold-action-icon.is-view {
-  color: #64748b;
+  color: var(--mold-text-secondary);
 }
 .mold-action-icon.is-view:hover:not(:disabled) {
   background: var(--mold-surface-hover);
-  color: #334155;
+  color: var(--mold-text);
 }
 
 .mold-action-icon.is-edit {
@@ -168,9 +205,9 @@ body,
   height: 6px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: var(--mold-border-strong);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: var(--mold-text-muted);
 }
