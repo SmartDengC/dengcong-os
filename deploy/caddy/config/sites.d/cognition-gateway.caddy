@@ -16,7 +16,7 @@
 https://{$COGNITION_GATEWAY_HOST}:8443 {
 
     # DengCong OS Web 工作台
-    @dc_web path / /static/* /api/v1/*
+    @dc_web path / /history /history/legacy /static/* /api/v1/*
 
     handle @dc_web {
         reverse_proxy 127.0.0.1:8765 {

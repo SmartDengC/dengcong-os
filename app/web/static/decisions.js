@@ -244,6 +244,11 @@ export function createDecisions(navigate) {
       judgment(target, result);
       state.historyRun = id;
       showFeedback(byId("history-feedback"), id);
+      if (window.location.pathname === "/history/legacy") {
+        try {
+          window.history.replaceState({}, "", "/history/legacy?run_id=" + encodeURIComponent(id));
+        } catch (_) { /* ignore history restrictions */ }
+      }
     } catch (error) { if (current()) message(target, error.message, true); }
   }
   function showDecisionResult(result) {
@@ -321,6 +326,12 @@ export function createDecisions(navigate) {
   });
   byId("cancel-decision").addEventListener("click", () => state.abort?.abort());
   byId("history-next").addEventListener("click", () => history(state.next ?? 0));
+  byId("history-open-pymold")?.addEventListener("click", () => {
+    const target = state.historyRun
+      ? "/history?run_id=" + encodeURIComponent(state.historyRun)
+      : "/history";
+    window.location.assign(target);
+  });
 
   function reset() {
     state.abort?.abort();

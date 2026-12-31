@@ -8,3 +8,4 @@ private/
 
 .env.prod-backup
 tests/
+frontend/node_modules/

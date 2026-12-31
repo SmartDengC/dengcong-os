@@ -42,9 +42,22 @@ from app.web.speech import MAX_SPEECH_TEXT, synthesize_mimo
 SC = StringConstraints
 Text = Annotated[str, SC(strip_whitespace=True, min_length=1, max_length=2000)]
 STATIC = Path(__file__).with_name("static")
+PYMOLD_DIR = STATIC / "pymold"
+PYMOLD_MEDIA_TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
 LOGGER = logging.getLogger("dengcong.web")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
        "connect-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+PYMOLD_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+              "font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SECURITY_HEADERS = {
     "Cache-Control": "no-store", "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
@@ -266,6 +279,7 @@ async def until_disconnect(request, awaitable):
 
 STATIC_FILES = {
     "/": ("index.html", "text/html"),
+    "/history/legacy": ("index.html", "text/html"),
     "/static/workbench.css": ("workbench.css", "text/css"),
     "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
     **{f"/static/{name}.js": (f"{name}.js", "text/javascript") for name in (
@@ -273,12 +287,42 @@ STATIC_FILES = {
         "read-aloud", "questions", "model-config",
     )},
 }
-PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
+PUBLIC = {*STATIC_FILES, "/history", "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
+
+
+def _pymold_assets() -> dict[str, tuple[Path, str]]:
+    assets: dict[str, tuple[Path, str]] = {}
+    if not PYMOLD_DIR.is_dir():
+        return assets
+    root = PYMOLD_DIR.resolve()
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        media_type = PYMOLD_MEDIA_TYPES.get(path.suffix.lower())
+        if media_type is None:
+            continue
+        try:
+            rel = path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            continue
+        assets[f"/static/pymold/{rel}"] = (path, media_type)
+    index_file = root / "index.html"
+    if index_file.is_file() and not index_file.is_symlink():
+        assets["/history"] = (index_file, "text/html")
+    return assets
 
 
 async def static_asset(request):
     filename, media_type = STATIC_FILES[request.url.path]
     return FileResponse(STATIC / filename, media_type=media_type)
+
+
+async def pymold_asset(request):
+    entry = request.app.state.pymold_assets.get(request.url.path)
+    if entry is None:
+        raise WebError(503, "frontend_unavailable", "新版决策历史前端资源尚未构建。")
+    path, media_type = entry
+    return FileResponse(path, media_type=media_type)
 
 
 class Boundary(BaseHTTPMiddleware):
@@ -289,7 +333,8 @@ class Boundary(BaseHTTPMiddleware):
         try:
             security = request.app.state.security
             security.validate_transport(request)
-            if request.url.path not in PUBLIC:
+            public_paths = getattr(request.app.state, "public_paths", PUBLIC)
+            if request.url.path not in public_paths:
                 session_key = request.cookies.get(security.config.session_cookie)
                 ticket = security.get_session(session_key)
                 if ticket is None:
@@ -307,6 +352,8 @@ class Boundary(BaseHTTPMiddleware):
                 "retryable": failure.retryable,
             }}, status_code=failure.status)
         response.headers.update(SECURITY_HEADERS)
+        if request.url.path == "/history" or request.url.path.startswith("/static/pymold/"):
+            response.headers["Content-Security-Policy"] = PYMOLD_CSP
         response.headers["X-Request-ID"] = request_id
         route = request.scope.get("endpoint")
         LOGGER.info(json.dumps({
@@ -660,7 +707,14 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         return output(await asyncio.to_thread(services.compare_evaluation_runs,
                                               identifier(parameter(request, "a")), identifier(parameter(request, "b"))))
 
+    pymold_assets = _pymold_assets()
     routes = [Route(path, static_asset, methods=["GET"]) for path in STATIC_FILES]
+    routes.append(Route("/history", pymold_asset, methods=["GET"]))
+    routes.extend(
+        Route(path, pymold_asset, methods=["GET"])
+        for path in pymold_assets
+        if path != "/history"
+    )
     routes.extend(Route(path, endpoint, methods=[method]) for method, path, endpoint in (
         ("GET", "/health/live", live), ("GET", "/health/ready", ready),
         ("GET", "/api/v1/auth/challenge", challenge), ("POST", "/api/v1/auth/login", login),
@@ -691,5 +745,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
                     exception_handlers={HTTPException: http_error})
     app.router.redirect_slashes = False
     app.state.security = security
+    app.state.pymold_assets = pymold_assets
+    app.state.public_paths = PUBLIC | set(pymold_assets)
     app.add_middleware(Boundary)
     return app

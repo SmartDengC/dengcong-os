@@ -24,6 +24,13 @@ dev = ["pytest>=8,<10"]
 include = ["app*"]
 
 [tool.setuptools.package-data]
-"app.web" = ["static/*.html", "static/*.js", "static/*.css", "static/*.svg"]
+"app.web" = [
+    "static/*.html",
+    "static/*.js",
+    "static/*.css",
+    "static/*.svg",
+    "static/pymold/*.html",
+    "static/pymold/assets/*",
+]
 [tool.pytest.ini_options]
 pythonpath = ["."]

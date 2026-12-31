@@ -51,10 +51,50 @@ function resetSession(note = "") {
   for (const id of ["analysis-status", "governance-status"]) status(id, "");
   status("login-status", note, note ? "error" : "");
 }
+function safeNextPath() {
+  const raw = new URLSearchParams(window.location.search).get("next");
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return null;
+  try {
+    const target = new URL(raw, window.location.origin);
+    if (target.origin !== window.location.origin) return null;
+    if (target.pathname === "/history" || target.pathname === "/history/legacy") {
+      return `${target.pathname}${target.search}${target.hash}`;
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+function historyUrl(id) {
+  return id ? "/history?run_id=" + encodeURIComponent(id) : "/history";
+}
+
 function openWorkspace() {
   byId("login-view").hidden = true;
   byId("workspace").hidden = false;
   byId("token").value = "";
+  const nextPath = safeNextPath();
+  if (nextPath) {
+    window.location.replace(nextPath);
+    return;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const runId = params.get("run_id") || params.get("id") || undefined;
+  if (window.location.pathname === "/history/legacy") {
+    navigate("history", runId, {legacy: true});
+    return;
+  }
+  const requested = params.get("view");
+  const legacy = params.get("legacy") === "1";
+  if (requested === "history" && !legacy) {
+    window.location.replace(historyUrl(runId));
+    return;
+  }
+  if (requested && byId("view-" + requested)) {
+    navigate(requested, runId, {legacy});
+    return;
+  }
   navigate("overview");
 }
 function healthRows(target, value) {
@@ -166,8 +206,18 @@ function setMenu(open) {
   byId("nav-overlay").hidden = !open;
   byId("menu").setAttribute("aria-expanded", String(open));
 }
-function navigate(name, id) {
+function navigate(name, id, {legacy = false} = {}) {
   if (!byId("view-" + name)) return;
+  const inLegacyHistory = window.location.pathname === "/history/legacy";
+  if (name === "history" && !legacy && !inLegacyHistory) {
+    window.location.assign(historyUrl(id));
+    return;
+  }
+  if (name !== "history" && inLegacyHistory) {
+    try {
+      window.history.replaceState({}, "", "/?view=" + encodeURIComponent(name));
+    } catch (_) { /* ignore history restrictions */ }
+  }
   readAloud.reset();
   questions.leave();
   governance.leave();

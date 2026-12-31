@@ -1,0 +1,62 @@
+:root {
+  /* PyMold Palette: Slate neutral + Cobalt Indigo accent */
+  --mold-bg: #f5f7fa;
+  --mold-surface: #ffffff;
+  --mold-surface-subtle: #f8fafc;
+  --mold-surface-hover: #f1f5f9;
+  --mold-sidebar-bg: #0f172a;
+  --mold-sidebar-surface: #1e293b;
+  --mold-sidebar-text: #cbd5e1;
+  --mold-sidebar-text-active: #ffffff;
+
+  --mold-primary: #2563eb;
+  --mold-primary-hover: #1d4ed8;
+  --mold-primary-soft: #eff6ff;
+  --mold-primary-border: #bfdbfe;
+
+  --mold-text: #0f172a;
+  --mold-text-secondary: #475569;
+  --mold-text-muted: #94a3b8;
+
+  --mold-border: #e2e8f0;
+  --mold-border-strong: #cbd5e1;
+
+  --mold-success: #059669;
+  --mold-success-soft: #ecfdf5;
+  --mold-warning: #d97706;
+  --mold-warning-soft: #fffbeb;
+  --mold-danger: #dc2626;
+  --mold-danger-soft: #fef2f2;
+
+  /* Typography */
+  --mold-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mold-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing & Radius */
+  --mold-radius-sm: 6px;
+  --mold-radius-md: 8px;
+  --mold-radius-lg: 12px;
+  --mold-sidebar-width: 236px;
+  --mold-sidebar-collapsed: 68px;
+  --mold-topbar-height: 56px;
+
+  /* Shadows */
+  --mold-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --mold-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --mold-shadow-md: 0 12px 32px rgba(15, 23, 42, 0.1);
+
+  /* Element Plus token alignment */
+  --el-color-primary: var(--mold-primary);
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-dark-2: var(--mold-primary-hover);
+  --el-border-radius-base: 8px;
+  --el-border-color: var(--mold-border);
+  --el-border-color-light: #edf2f7;
+  --el-text-color-primary: var(--mold-text);
+  --el-text-color-regular: var(--mold-text-secondary);
+  --el-font-family: var(--mold-font-sans);
+}
