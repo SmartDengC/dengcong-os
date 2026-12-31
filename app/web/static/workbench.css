@@ -379,16 +379,19 @@ main { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; }
   flex: 1;
 }
 
-/* Embedded PyMold Vue 3 History View (seamless LR-SPLIT inside unified shell) */
-main.is-history-pymold {
+/* Embedded PyMold Vue 3 Views (seamless inside unified shell) */
+main.is-history-pymold,
+main.is-questions-pymold {
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
 }
-main.is-history-pymold > .footer {
+main.is-history-pymold > .footer,
+main.is-questions-pymold > .footer {
   display: none;
 }
-.content.is-history-pymold {
+.content.is-history-pymold,
+.content.is-questions-pymold {
   max-width: none;
   padding: 16px clamp(16px, 2.2vw, 24px);
   display: flex;
@@ -396,14 +399,16 @@ main.is-history-pymold > .footer {
   min-height: 0;
   overflow: hidden;
 }
-.content.is-history-pymold > #view-history {
+.content.is-history-pymold > #view-history,
+.content.is-questions-pymold > #view-questions {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.pymold-history-wrap {
+.pymold-history-wrap,
+.pymold-questions-wrap {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -443,12 +448,18 @@ main.is-history-pymold > .footer {
   background: var(--surface-subtle);
   color: var(--text-secondary);
 }
-.pymold-history-mount {
+.pymold-history-mount,
+.pymold-questions-mount {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+@media (max-width: 720px) {
+  .content.is-questions-pymold {
+    padding: 12px 12px 14px;
+  }
 }
 @media (max-width: 1080px) {
   main.is-history-pymold {

@@ -186,29 +186,41 @@
       </section>
 
       <section id="view-questions" data-page hidden>
-        <div class="page-heading">
-          <h1>提问记录</h1>
-          <p>检索、复制、编辑或清理历史提问。</p>
-        </div>
-        <section class="panel">
-          <form id="question-history-search" class="question-search">
-            <label>关键词<input name="q" type="search" maxlength="250" placeholder="搜索问题正文"></label>
-            <label>每页<select name="limit">
-              <option value="10">10 条</option>
-              <option value="20" selected>20 条</option>
-              <option value="50">50 条</option>
-              <option value="100">100 条</option>
-            </select></label>
-            <button class="primary" type="submit">搜索</button>
-          </form>
-          <p id="question-history-status" class="status" role="status"></p>
-          <div id="question-history-list" class="list"></div>
-          <div class="actions">
-            <button id="question-history-prev" class="subtle" type="button" hidden>上一页</button>
-            <span id="question-history-page" class="metadata" hidden></span>
-            <button id="question-history-next" class="subtle" type="button" hidden>下一页</button>
+        <div id="questions-pymold-wrap" class="pymold-questions-wrap">
+          <div class="pymold-history-header">
+            <div class="pymold-history-heading">
+              <h1>提问记录</h1>
+              <span class="pymold-badge is-neutral">PyMold Vue 3</span>
+            </div>
           </div>
-        </section>
+          <div id="pymold-questions-loading" class="panel empty" role="status">正在加载提问记录视图…</div>
+          <div id="pymold-questions-mount" class="pymold-questions-mount"></div>
+        </div>
+        <div id="questions-legacy-wrap" hidden>
+          <div class="page-heading">
+            <h1>提问记录</h1>
+            <p>检索、复制、编辑或清理历史提问。</p>
+          </div>
+          <section class="panel">
+            <form id="question-history-search" class="question-search">
+              <label>关键词<input name="q" type="search" maxlength="250" placeholder="搜索问题正文"></label>
+              <label>每页<select name="limit">
+                <option value="10">10 条</option>
+                <option value="20" selected>20 条</option>
+                <option value="50">50 条</option>
+                <option value="100">100 条</option>
+              </select></label>
+              <button class="primary" type="submit">搜索</button>
+            </form>
+            <p id="question-history-status" class="status" role="status"></p>
+            <div id="question-history-list" class="list"></div>
+            <div class="actions">
+              <button id="question-history-prev" class="subtle" type="button" hidden>上一页</button>
+              <span id="question-history-page" class="metadata" hidden></span>
+              <button id="question-history-next" class="subtle" type="button" hidden>下一页</button>
+            </div>
+          </section>
+        </div>
       </section>
 
       <section id="view-history" data-page hidden>

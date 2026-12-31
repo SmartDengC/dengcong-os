@@ -24,26 +24,40 @@ const capabilityNames = {
 };
 const pymoldState = {
   instance: null,
+  questionsInstance: null,
   modulePromise: null,
   cssPromise: null,
   mountPromise: null,
+  questionsMountPromise: null,
   failed: false,
   active: false,
+  questionsActive: false,
   preloadScheduled: false,
 };
 onExpired(resetSession);
 function resetPymold() {
   pymoldState.active = false;
+  pymoldState.questionsActive = false;
   if (pymoldState.instance) {
     try { pymoldState.instance.reset(); } catch (_) { /* ignore */ }
     try { pymoldState.instance.unmount(); } catch (_) { /* ignore */ }
     pymoldState.instance = null;
   }
+  if (pymoldState.questionsInstance) {
+    try { pymoldState.questionsInstance.reset(); } catch (_) { /* ignore */ }
+    try { pymoldState.questionsInstance.unmount(); } catch (_) { /* ignore */ }
+    pymoldState.questionsInstance = null;
+  }
   pymoldState.mountPromise = null;
+  pymoldState.questionsMountPromise = null;
   const mount = byId("pymold-history-mount");
   if (mount) clear(mount);
   const loading = byId("pymold-history-loading");
   if (loading) loading.hidden = false;
+  const qMount = byId("pymold-questions-mount");
+  if (qMount) clear(qMount);
+  const qLoading = byId("pymold-questions-loading");
+  if (qLoading) qLoading.hidden = false;
 }
 function ensurePymoldCss() {
   if (pymoldState.cssPromise) return pymoldState.cssPromise;
@@ -135,6 +149,46 @@ function ensurePymoldHistory(initialRunId = "") {
   });
   return pymoldState.mountPromise;
 }
+function setQuestionsLayoutMode(isPymold) {
+  const main = document.querySelector("main");
+  const content = document.querySelector(".content");
+  if (main) main.classList.toggle("is-questions-pymold", isPymold);
+  if (content) content.classList.toggle("is-questions-pymold", isPymold);
+  const wrap = byId("questions-pymold-wrap");
+  const legacy = byId("questions-legacy-wrap");
+  if (wrap) wrap.hidden = !isPymold;
+  if (legacy) legacy.hidden = isPymold;
+}
+function ensurePymoldQuestions() {
+  if (pymoldState.questionsInstance) {
+    pymoldState.questionsInstance.setCsrfToken(getCsrf());
+    pymoldState.questionsInstance.refresh();
+    byId("pymold-questions-loading").hidden = true;
+    return Promise.resolve(pymoldState.questionsInstance);
+  }
+  if (pymoldState.questionsMountPromise) return pymoldState.questionsMountPromise;
+  const mount = byId("pymold-questions-mount");
+  const loading = byId("pymold-questions-loading");
+  loading.hidden = false;
+  const currentSession = sessionGuard();
+  pymoldState.questionsMountPromise = loadPymoldModule().then((mod) => {
+    if (!currentSession()) return null;
+    if (typeof mod?.mountQuestionRecords !== "function") {
+      throw new Error("新版提问记录模块缺少挂载入口。");
+    }
+    clear(mount);
+    const instance = mod.mountQuestionRecords(mount, {
+      csrfToken: getCsrf(),
+      onUnauthorized: (msg) => resetSession(msg || "会话已失效，请重新登录。"),
+    });
+    pymoldState.questionsInstance = instance;
+    loading.hidden = true;
+    return instance;
+  }).finally(() => {
+    pymoldState.questionsMountPromise = null;
+  });
+  return pymoldState.questionsMountPromise;
+}
 function resetSession(note = "") {
   readAloud.reset();
   questions.reset();
@@ -145,6 +199,7 @@ function resetSession(note = "") {
   governance.leave();
   modelConfig.reset();
   setHistoryLayoutMode(false);
+  setQuestionsLayoutMode(false);
   byId("dev-sync-panel").hidden = true;
   status("dev-sync-status", "");
   for (const id of ["recent-runs", "history-list", "proposal-list", "version-list", "evaluation-list",
@@ -346,10 +401,21 @@ function showLegacyHistory(id) {
   });
   if (id) decisions.loadHistoryDetail(id);
 }
+function showLegacyQuestions() {
+  setQuestionsLayoutMode(false);
+  pymoldState.questionsActive = false;
+  const current = latest("questions");
+  questions.load().catch((error) => {
+    if (current()) message(byId("question-history-list"), error.message, true);
+  });
+}
 function navigate(name, id, {legacy = false} = {}) {
   if (!byId("view-" + name)) return;
   readAloud.reset();
   questions.leave();
+  if (pymoldState.questionsActive && name !== "questions") {
+    pymoldState.questionsInstance?.leave();
+  }
   governance.leave();
   leavePage();
   const current = latest("navigation");
@@ -363,6 +429,8 @@ function navigate(name, id, {legacy = false} = {}) {
   setMenu(false);
   window.scrollTo(0, 0);
   if (name === "history") {
+    pymoldState.questionsActive = false;
+    setQuestionsLayoutMode(false);
     if (legacy || pymoldState.failed) {
       showLegacyHistory(id);
       return;
@@ -376,9 +444,27 @@ function navigate(name, id, {legacy = false} = {}) {
     });
     return;
   }
+  if (name === "questions") {
+    pymoldState.active = false;
+    pymoldState.instance?.setActive(false);
+    setHistoryLayoutMode(false);
+    replaceLocation("/?view=questions");
+    if (legacy || pymoldState.failed) {
+      showLegacyQuestions();
+      return;
+    }
+    pymoldState.questionsActive = true;
+    setQuestionsLayoutMode(true);
+    ensurePymoldQuestions().catch(() => {
+      if (current() && pymoldState.questionsActive) showLegacyQuestions();
+    });
+    return;
+  }
   pymoldState.active = false;
+  pymoldState.questionsActive = false;
   pymoldState.instance?.setActive(false);
   setHistoryLayoutMode(false);
+  setQuestionsLayoutMode(false);
   replaceLocation(name === "overview" ? "/" : "/?view=" + encodeURIComponent(name));
   if (loaders[name]) loaders[name]().catch((error) => {
     if (current()) message(byId(errors[name]), error.message, true);

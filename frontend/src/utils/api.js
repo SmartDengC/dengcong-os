@@ -157,3 +157,29 @@ export async function getDecisionRunDetail(runId, { signal } = {}) {
 export async function submitDecisionFeedback(payload, { signal } = {}) {
   return apiRequest("/feedback", { body: payload, signal });
 }
+
+export async function listQuestions({ q = "", date = "", limit = 20, offset = 0, signal } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const trimmedQ = typeof q === "string" ? q.trim() : "";
+  const trimmedDate = typeof date === "string" ? date.trim() : "";
+  if (trimmedQ) params.set("q", trimmedQ);
+  if (trimmedDate) params.set("date", trimmedDate);
+  return apiRequest(`/questions?${params.toString()}`, { signal });
+}
+
+export async function editQuestion(id, question, { signal } = {}) {
+  return apiRequest(`/questions/${encodeURIComponent(id)}/edit`, {
+    body: { question },
+    signal,
+  });
+}
+
+export async function deleteQuestion(id, { signal } = {}) {
+  return apiRequest(`/questions/${encodeURIComponent(id)}/delete`, {
+    body: {},
+    signal,
+  });
+}

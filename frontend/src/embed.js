@@ -9,6 +9,7 @@ import "./styles/tokens.css";
 import "./styles/global.css";
 
 import DecisionHistoryView from "./views/DecisionHistoryView.vue";
+import QuestionRecordsView from "./views/QuestionRecordsView.vue";
 import { clearAuthState, setCsrfToken, setUnauthorizedHandler } from "./utils/api";
 
 export function mountDecisionHistory(
@@ -75,6 +76,66 @@ export function mountDecisionHistory(
     reset() {
       clearAuthState();
       runIdRef.value = "";
+    },
+    unmount() {
+      app.unmount();
+    },
+  };
+}
+
+export function mountQuestionRecords(
+  container,
+  {
+    csrfToken = null,
+    onUnauthorized = null,
+    onCountChange = null,
+  } = {},
+) {
+  setCsrfToken(csrfToken);
+  setUnauthorizedHandler(onUnauthorized);
+
+  const viewRef = ref(null);
+
+  const Root = {
+    name: "EmbeddedQuestionRecords",
+    setup() {
+      return () =>
+        h("div", { class: "pymold-embed-root" }, [
+          h(QuestionRecordsView, {
+            ref: viewRef,
+            onCountChange: (payload) => {
+              if (typeof onCountChange === "function") {
+                onCountChange(payload);
+              }
+            },
+          }),
+        ]);
+    },
+  };
+
+  const app = createApp(Root);
+  app.use(ElementPlus, { locale: zhCn });
+  for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+    app.component(key, component);
+  }
+  app.mount(container);
+
+  return {
+    setCsrfToken(token) {
+      setCsrfToken(token);
+    },
+    load() {
+      viewRef.value?.load();
+    },
+    refresh() {
+      viewRef.value?.refresh();
+    },
+    leave() {
+      viewRef.value?.leave();
+    },
+    reset() {
+      clearAuthState();
+      viewRef.value?.reset();
     },
     unmount() {
       app.unmount();

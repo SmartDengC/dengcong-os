@@ -7,11 +7,15 @@ const props = defineProps({
   rowKey: { type: String, default: "run_id" },
   loading: { type: Boolean, default: false },
   error: { type: String, default: "" },
+  errorTitle: { type: String, default: "决策历史加载失败" },
   highlightCurrentRow: { type: Boolean, default: true },
   showPagination: { type: Boolean, default: true },
   showActions: { type: Boolean, default: true },
   actionWidth: { type: Number, default: 88 },
   fillHeight: { type: Boolean, default: true },
+  emptyTestId: { type: String, default: "history-list-empty" },
+  errorTestId: { type: String, default: "history-list-error" },
+  paginationTestId: { type: String, default: "history-pagination" },
   page: {
     type: Object,
     default: () => ({
@@ -120,9 +124,9 @@ defineExpose({ setCurrentRow });
         </el-table-column>
 
         <template #empty>
-          <div v-if="error" class="mold-empty is-error" data-testid="history-list-error">
+          <div v-if="error" class="mold-empty is-error" :data-testid="errorTestId">
             <el-icon :size="30" class="text-[var(--mold-danger)] mb-2"><WarningFilled /></el-icon>
-            <div class="text-13.5px font-500 text-[var(--mold-danger)] mb-1">决策历史加载失败</div>
+            <div class="text-13.5px font-500 text-[var(--mold-danger)] mb-1">{{ errorTitle }}</div>
             <div class="text-12.5px text-[var(--mold-text-secondary)] mb-3 max-w-320px">
               {{ error }}
             </div>
@@ -131,7 +135,7 @@ defineExpose({ setCurrentRow });
               重新加载
             </el-button>
           </div>
-          <div v-else class="mold-empty" data-testid="history-list-empty">
+          <div v-else class="mold-empty" :data-testid="emptyTestId">
             <el-icon :size="30" class="text-[var(--mold-text-muted)] mb-2"><Document /></el-icon>
             <div class="text-13.5px font-500 text-[var(--mold-text-secondary)]">{{ emptyText }}</div>
             <div v-if="emptySubtext" class="text-12px text-[var(--mold-text-muted)] mt-1">
@@ -143,53 +147,55 @@ defineExpose({ setCurrentRow });
     </div>
 
     <!-- PyMold pinned-bottom pagination bar -->
-    <div v-if="showPagination" class="mold-pagination" data-testid="history-pagination">
-      <span class="text-12.5px text-[var(--mold-text-muted)] mold-tabular">
-        <template v-if="page.totalCount !== null">
-          共 <strong class="text-[var(--mold-text)] font-600">{{ page.totalCount }}</strong> 条
-        </template>
-        <template v-else>
-          本页 <strong class="text-[var(--mold-text)] font-600">{{ page.loadedCount }}</strong> 条
-        </template>
-        <span class="mx-1.5 text-[var(--mold-border-strong)]">·</span>
-        第 <strong class="text-[var(--mold-text)] font-600">{{ page.pageNum }}</strong> 页
-      </span>
+    <div v-if="showPagination" class="mold-pagination" :data-testid="paginationTestId">
+      <slot name="pagination" :page="page" :page-sizes="pageSizes" :loading="loading">
+        <span class="text-12.5px text-[var(--mold-text-muted)] mold-tabular">
+          <template v-if="page.totalCount !== null">
+            共 <strong class="text-[var(--mold-text)] font-600">{{ page.totalCount }}</strong> 条
+          </template>
+          <template v-else>
+            本页 <strong class="text-[var(--mold-text)] font-600">{{ page.loadedCount }}</strong> 条
+          </template>
+          <span class="mx-1.5 text-[var(--mold-border-strong)]">·</span>
+          第 <strong class="text-[var(--mold-text)] font-600">{{ page.pageNum }}</strong> 页
+        </span>
 
-      <div class="mold-pagination-controls">
-        <el-select
-          :model-value="page.pageSize"
-          size="small"
-          class="mold-pagesize-select"
-          aria-label="每页条数"
-          @update:model-value="(size) => emit('page-size-change', size)"
-        >
-          <el-option
-            v-for="size in pageSizes"
-            :key="size"
-            :label="`${size} 条/页`"
-            :value="size"
-          />
-        </el-select>
+        <div class="mold-pagination-controls">
+          <el-select
+            :model-value="page.pageSize"
+            size="small"
+            class="mold-pagesize-select"
+            aria-label="每页条数"
+            @update:model-value="(size) => emit('page-size-change', size)"
+          >
+            <el-option
+              v-for="size in pageSizes"
+              :key="size"
+              :label="`${size} 条/页`"
+              :value="size"
+            />
+          </el-select>
 
-        <el-button-group size="small">
-          <el-button
-            :disabled="!page.hasPrev || loading"
-            data-testid="pagination-prev"
-            @click="emit('page-prev')"
-          >
-            <el-icon><ArrowLeft /></el-icon>
-            上一页
-          </el-button>
-          <el-button
-            :disabled="!page.hasNext || loading"
-            data-testid="pagination-next"
-            @click="emit('page-next')"
-          >
-            下一页
-            <el-icon><ArrowRight /></el-icon>
-          </el-button>
-        </el-button-group>
-      </div>
+          <el-button-group size="small">
+            <el-button
+              :disabled="!page.hasPrev || loading"
+              data-testid="pagination-prev"
+              @click="emit('page-prev')"
+            >
+              <el-icon><ArrowLeft /></el-icon>
+              上一页
+            </el-button>
+            <el-button
+              :disabled="!page.hasNext || loading"
+              data-testid="pagination-next"
+              @click="emit('page-next')"
+            >
+              下一页
+              <el-icon><ArrowRight /></el-icon>
+            </el-button>
+          </el-button-group>
+        </div>
+      </slot>
     </div>
   </div>
 </template>

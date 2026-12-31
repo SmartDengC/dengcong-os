@@ -88,9 +88,16 @@
 
   --el-bg-color: var(--mold-surface);
   --el-bg-color-overlay: #1a2433;
+  --el-fill-color: var(--mold-surface-subtle);
   --el-fill-color-blank: var(--mold-surface);
   --el-fill-color-light: var(--mold-surface-subtle);
   --el-fill-color-lighter: var(--mold-surface-subtle);
+  --el-fill-color-dark: var(--mold-surface-hover);
+  --el-fill-color-darker: var(--mold-surface-hover);
+  --el-color-success-light-9: var(--mold-success-soft);
+  --el-color-success-light-8: var(--mold-success-soft);
+  --el-color-success-light-5: #2c6f58;
+  --el-color-success: var(--mold-success);
   --el-color-primary: var(--mold-primary);
   --el-color-primary-light-3: #2563eb;
   --el-color-primary-light-5: #1d4ed8;
