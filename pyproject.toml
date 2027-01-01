@@ -37,4 +37,4 @@ include = ["app*"]
 pythonpath = ["."]
 
 [tool.uv.sources]
-pymold = { path = "/Users/dengc4r/c4r_code/learning/pymold/dist/pymold-0.1.0-py3-none-any.whl" }
+pymold = { url = "https://github.com/SmartDengC/PyMold/releases/download/v0.1.0/pymold-0.1.0-py3-none-any.whl" }

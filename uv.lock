@@ -516,7 +516,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2,<3" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3,<4" },
     { name = "pydantic", specifier = ">=2,<3" },
-    { name = "pymold", path = "/Users/dengc4r/c4r_code/learning/pymold/dist/pymold-0.1.0-py3-none-any.whl" },
+    { name = "pymold", url = "https://github.com/SmartDengC/PyMold/releases/download/v0.1.0/pymold-0.1.0-py3-none-any.whl" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "sqlalchemy", specifier = ">=2,<3" },
     { name = "starlette", specifier = ">=1.10,<2" },
@@ -1626,7 +1626,7 @@ crypto = [
 [[package]]
 name = "pymold"
 version = "0.1.0"
-source = { path = "/Users/dengc4r/c4r_code/learning/pymold/dist/pymold-0.1.0-py3-none-any.whl" }
+source = { url = "https://github.com/SmartDengC/PyMold/releases/download/v0.1.0/pymold-0.1.0-py3-none-any.whl" }
 dependencies = [
     { name = "aiosqlite" },
     { name = "alembic" },
@@ -1642,7 +1642,7 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 wheels = [
-    { filename = "pymold-0.1.0-py3-none-any.whl", hash = "sha256:0833a4302760583e47a25a3e97e7029dcf1078540ed73176498a0baf5abd6650" },
+    { url = "https://github.com/SmartDengC/PyMold/releases/download/v0.1.0/pymold-0.1.0-py3-none-any.whl", hash = "sha256:0833a4302760583e47a25a3e97e7029dcf1078540ed73176498a0baf5abd6650" },
 ]
 
 [package.metadata]
