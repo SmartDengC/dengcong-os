@@ -13,11 +13,15 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from app.database import BusinessAuditColumns, BusinessRecordColumns
+
 from app.cognition.errors import PublicationConflict, PublicationUnavailable, ReviewRequired
 from app.cognition.repository import GitRepository, Manifest, Version, canonical, digest
 from app.cognition.service import PublicationError, RecoveryRequired
-from app.evolution.models import CognitionProposal, CognitionReviewEvent
+from app.evolution.models import CognitionProposal, CognitionReviewEvent, EvolutionBase
 from app.evolution.store import TRUSTED_REVIEWERS
+from app.memory.service import Memory
+from app.schema_migration import upgrade_business_tables, upgrade_legacy_feedback_table
 
 ADVISORY_LOCK = 0x44454E47434F4E47
 
@@ -30,22 +34,24 @@ class PublicationBase(DeclarativeBase):
     pass
 
 
-class SchemaRevision(PublicationBase):
+class SchemaRevision(BusinessAuditColumns, PublicationBase):
     __tablename__ = "cognition_schema_revision"
-    revision: Mapped[int] = mapped_column(primary_key=True)
-    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    reason: Mapped[str | None] = mapped_column(String(1000))
+    __table_args__ = {"comment": "受管认知数据库迁移记录"}
+    revision: Mapped[int] = mapped_column(primary_key=True, comment="认知数据库结构修订号")
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="迁移生效的原始时刻")
+    reason: Mapped[str | None] = mapped_column(String(1000), comment="执行迁移的理由")
 
 
-class ApprovalBinding(PublicationBase):
+class ApprovalBinding(BusinessAuditColumns, PublicationBase):
     __tablename__ = "cognition_approval_bindings"
-    review_event_id: Mapped[str] = mapped_column(ForeignKey(CognitionReviewEvent.id), primary_key=True)
-    proposal_digest: Mapped[str] = mapped_column(String(64))
-    base_git_commit: Mapped[str] = mapped_column(String(64))
-    base_content_sha256: Mapped[str] = mapped_column(String(64))
+    __table_args__ = {"comment": "人工审批与候选内容及基线的绑定"}
+    review_event_id: Mapped[str] = mapped_column(ForeignKey(CognitionReviewEvent.id), primary_key=True, comment="对应的人工审批事件主键")
+    proposal_digest: Mapped[str] = mapped_column(String(64), comment="人工审批时核对的候选内容摘要")
+    base_git_commit: Mapped[str] = mapped_column(String(64), comment="人工审批时核对的基线 Git 提交")
+    base_content_sha256: Mapped[str] = mapped_column(String(64), comment="人工审批时核对的基线正文摘要")
 
 
-class PublicationOperation(PublicationBase):
+class PublicationOperation(BusinessRecordColumns, PublicationBase):
     __tablename__ = "cognition_publication_operations"
     __table_args__ = (
         CheckConstraint("state IN ('prepared','ref_updated','finalized','conflict','cancelled','recovery_required')"),
@@ -53,89 +59,98 @@ class PublicationOperation(PublicationBase):
             "(state IN ('prepared','ref_updated','recovery_required') AND active_slot IS NOT NULL AND active_slot=1)"
             " OR (state IN ('finalized','conflict','cancelled') AND active_slot IS NULL)"
         ),
+        {"comment": "认知发布和回退操作流水"},
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    idempotency_key: Mapped[str] = mapped_column(String(64), unique=True)
-    active_slot: Mapped[int | None] = mapped_column(unique=True)
-    proposal_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionProposal.id))
-    expected_git_commit: Mapped[str | None] = mapped_column(String(40))
-    new_git_commit: Mapped[str | None] = mapped_column(String(40))
-    plan_digest: Mapped[str] = mapped_column(String(64))
-    manifest: Mapped[dict] = mapped_column(JSON)
-    state: Mapped[str] = mapped_column(String(24))
-    reason: Mapped[str] = mapped_column(String(1000))
-    recovery_reason: Mapped[str | None] = mapped_column(String(1000))
-    recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    source_path: Mapped[str | None] = mapped_column(String(4096))
-    error_code: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    id: Mapped[str] = mapped_column("ID", String(36), primary_key=True, comment="发布操作编号")
+    idempotency_key: Mapped[str] = mapped_column(String(64), unique=True, comment="用于重放识别的发布计划指纹")
+    active_slot: Mapped[int | None] = mapped_column(unique=True, comment="未结操作占用的唯一槽位")
+    proposal_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionProposal.id), comment="发布的候选规则编号")
+    expected_git_commit: Mapped[str | None] = mapped_column(String(40), comment="执行前预期的 Git 提交")
+    new_git_commit: Mapped[str | None] = mapped_column(String(40), comment="本操作生成的 Git 提交")
+    plan_digest: Mapped[str] = mapped_column(String(64), comment="经确认的发布或回退计划摘要")
+    manifest: Mapped[dict] = mapped_column(JSON, comment="待写入 Git 的版本清单")
+    state: Mapped[str] = mapped_column(String(24), comment="发布操作状态机位置")
+    reason: Mapped[str] = mapped_column(String(1000), comment="本人填写的发布理由")
+    recovery_reason: Mapped[str | None] = mapped_column(String(1000), comment="本次人工恢复的理由")
+    recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="完成恢复的原始时刻")
+    source_path: Mapped[str | None] = mapped_column(String(4096), comment="初次导入时的源文件路径")
+    error_code: Mapped[str | None] = mapped_column(String(64), comment="可安全展示的操作错误码")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="发布操作预留的原始时刻")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="最近一次发布状态变更的原始时刻")
 
 
-class CognitionVersion(PublicationBase):
+class CognitionVersion(BusinessRecordColumns, PublicationBase):
     __tablename__ = "cognition_versions"
+    __table_args__ = {"comment": "Git 受管认知版本的数据库投影"}
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    version_number: Mapped[int] = mapped_column(unique=True)
-    git_commit: Mapped[str] = mapped_column(String(40), unique=True)
-    content_sha256: Mapped[str] = mapped_column(String(64))
-    manifest_sha256: Mapped[str] = mapped_column(String(64))
-    parent_version_id: Mapped[str | None] = mapped_column(ForeignKey("cognition_versions.id"))
-    operation_id: Mapped[str] = mapped_column(ForeignKey(PublicationOperation.id), unique=True)
-    operation_type: Mapped[str] = mapped_column(String(16))
-    proposal_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionProposal.id), unique=True)
-    rollback_target_version_id: Mapped[str | None] = mapped_column(ForeignKey("cognition_versions.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    id: Mapped[str] = mapped_column("ID", String(36), primary_key=True, comment="认知版本编号")
+    version_number: Mapped[int] = mapped_column(unique=True, comment="单调递增的认知版本序号")
+    git_commit: Mapped[str] = mapped_column(String(40), unique=True, comment="保存该认知版本的 Git 提交")
+    content_sha256: Mapped[str] = mapped_column(String(64), comment="该版本认知正文摘要")
+    manifest_sha256: Mapped[str] = mapped_column(String(64), comment="该版本清单摘要")
+    parent_version_id: Mapped[str | None] = mapped_column(ForeignKey("cognition_versions.ID"), comment="上一版本编号")
+    operation_id: Mapped[str] = mapped_column(ForeignKey(PublicationOperation.id), unique=True, comment="创建此版本的发布操作编号")
+    operation_type: Mapped[str] = mapped_column(String(16), comment="初始导入、发布或回退类型")
+    proposal_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionProposal.id), unique=True, comment="构成版本来源的候选规则编号")
+    rollback_target_version_id: Mapped[str | None] = mapped_column(ForeignKey("cognition_versions.ID"), comment="回退操作所选择的目标版本编号")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="版本投影写入的原始时刻")
 
 
-class CognitionState(PublicationBase):
+class CognitionState(BusinessAuditColumns, PublicationBase):
     __tablename__ = "cognition_state"
-    __table_args__ = (CheckConstraint("id = 1 AND active_version_id <> pending_version_id"),)
+    __table_args__ = (
+        CheckConstraint('"ID" = 1 AND active_version_id <> pending_version_id'),
+        {"comment": "正式认知及待生效认知的指针"},
+    )
 
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
-    active_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id))
-    pending_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id))
-    generation: Mapped[int] = mapped_column(default=1, nullable=False)
+    id: Mapped[int] = mapped_column("ID", primary_key=True, autoincrement=False, comment="单例状态主键，固定为 1")
+    active_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id), comment="当前正式生效的认知版本编号")
+    pending_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id), comment="等待单独授权生效的认知版本编号")
+    generation: Mapped[int] = mapped_column(default=1, nullable=False, comment="指针更新使用的乐观锁版本")
     __mapper_args__ = {"version_id_col": generation}
 
 
-class StateOperation(PublicationBase):
+class StateOperation(BusinessRecordColumns, PublicationBase):
     __tablename__ = "cognition_state_operations"
     __table_args__ = (
         CheckConstraint("action IN ('activate','withdraw')"),
         CheckConstraint("state IN ('prepared','activated','withdrawn','cancelled')"),
+        {"comment": "认知生效或撤销待生效版本操作"},
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    action: Mapped[str] = mapped_column(String(16))
-    state: Mapped[str] = mapped_column(String(16))
-    version_id: Mapped[str] = mapped_column(ForeignKey(CognitionVersion.id))
-    expected_git_commit: Mapped[str | None] = mapped_column(String(40))
-    new_git_commit: Mapped[str] = mapped_column(String(40))
-    plan_digest: Mapped[str] = mapped_column(String(64))
-    actor: Mapped[str] = mapped_column(String(32))
-    reason: Mapped[str] = mapped_column(String(1000))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    recovery_reason: Mapped[str | None] = mapped_column(String(1000))
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    id: Mapped[str] = mapped_column("ID", String(36), primary_key=True, comment="状态切换操作编号")
+    action: Mapped[str] = mapped_column(String(16), comment="待生效版本的生效或撤销命令")
+    state: Mapped[str] = mapped_column(String(16), comment="状态切换事务的当前阶段")
+    version_id: Mapped[str] = mapped_column(ForeignKey(CognitionVersion.id), comment="目标待生效版本编号")
+    expected_git_commit: Mapped[str | None] = mapped_column(String(40), comment="执行前预期的 Git 提交")
+    new_git_commit: Mapped[str] = mapped_column(String(40), comment="执行后预期的 Git 提交")
+    plan_digest: Mapped[str] = mapped_column(String(64), comment="本人核对并确认的状态切换计划摘要")
+    actor: Mapped[str] = mapped_column(String(32), comment="已授权的操作人或入口")
+    reason: Mapped[str] = mapped_column(String(1000), comment="本人填写的状态切换理由")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="状态切换操作预留的原始时刻")
+    recovery_reason: Mapped[str | None] = mapped_column(String(1000), comment="人工处理卡住操作的理由")
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="状态切换或恢复结束的原始时刻")
 
 
-class PublicationEvent(PublicationBase):
+class PublicationEvent(BusinessRecordColumns, PublicationBase):
     __tablename__ = "cognition_publication_events"
-    __table_args__ = (UniqueConstraint("operation_id", "action"),)
+    __table_args__ = (
+        UniqueConstraint("operation_id", "action"),
+        {"comment": "认知发布、生效及导出审计事件"},
+    )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    operation_id: Mapped[str | None] = mapped_column(ForeignKey(PublicationOperation.id))
-    version_id: Mapped[str] = mapped_column(ForeignKey(CognitionVersion.id), index=True)
-    action: Mapped[str] = mapped_column(String(16))
-    previous_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id))
-    proposal_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionProposal.id))
-    review_event_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionReviewEvent.id))
-    actor: Mapped[str] = mapped_column(String(32))
-    reason: Mapped[str] = mapped_column(String(1000))
-    export_sha256: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    id: Mapped[str] = mapped_column("ID", String(36), primary_key=True, comment="认知治理事件编号")
+    operation_id: Mapped[str | None] = mapped_column(ForeignKey(PublicationOperation.id), comment="关联发布操作编号")
+    version_id: Mapped[str] = mapped_column(ForeignKey(CognitionVersion.id), index=True, comment="本事件关联的认知版本编号")
+    action: Mapped[str] = mapped_column(String(16), comment="可信业务逻辑记录的事件类型")
+    previous_version_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionVersion.id), comment="事件发生前的认知版本编号")
+    proposal_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionProposal.id), comment="关联的认知候选编号")
+    review_event_id: Mapped[str | None] = mapped_column(ForeignKey(CognitionReviewEvent.id), comment="对应的人工审核事件编号")
+    actor: Mapped[str] = mapped_column(String(32), comment="记录此事件的可信操作入口")
+    reason: Mapped[str] = mapped_column(String(1000), comment="触发该事件的人工理由")
+    export_sha256: Mapped[str | None] = mapped_column(String(64), comment="导出内容摘要")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="审计事件产生的原始时刻")
 
 
 def reviewed_data_digest(view: dict) -> str:
@@ -246,16 +261,31 @@ class PublicationStore:
                     if not {"personal_memory", "decision_runs", "cognition_proposals",
                             "cognition_review_events"}.issubset(tables):
                         raise PublicationError("Initialize V0.5 memory and evolution before V0.6")
+                    if upgrade_legacy_feedback_table(bind, Memory.__table__):
+                        upgrade_business_tables(bind, (Memory.__table__,))
                     revisions = (set(bind.execute(select(SchemaRevision.__table__.c.revision)).scalars())
                                  if SchemaRevision.__tablename__ in tables else set())
                     if revisions == {1, 2}:
                         if not set(PublicationBase.metadata.tables) <= tables:
                             raise RecoveryRequired("Missing managed state tables")
-                        if bind.execute(select(CognitionState.id)).scalar_one_or_none() != 1:
+                        state_columns = {column["name"] for column in inspect(bind).get_columns("cognition_state")}
+                        state_id = '"ID"' if "ID" in state_columns else "id"
+                        if bind.exec_driver_sql(f"SELECT {state_id} FROM cognition_state").scalar_one_or_none() != 1:
                             raise RecoveryRequired("Missing managed state")
+                        upgrade_business_tables(
+                            bind, (*EvolutionBase.metadata.sorted_tables, *PublicationBase.metadata.sorted_tables),
+                            legacy_only=True,
+                        )
                         return
                     if revisions and revisions != {1}:
                         raise PublicationError("Unsupported publication schema revision")
+                    proposal_columns = {column["name"] for column in inspect(bind).get_columns("cognition_proposals")}
+                    if revisions == {1} or "ID" not in proposal_columns:
+                        # The v2 initializer needs the current IDs for its queries and foreign keys.
+                        upgrade_business_tables(bind, (
+                            *EvolutionBase.metadata.sorted_tables,
+                            *(table for table in PublicationBase.metadata.sorted_tables if table.name in tables),
+                        ), legacy_only=True)
                     PublicationBase.metadata.create_all(bind)
                     if not revisions and bind.dialect.name == "postgresql":
                         checks = inspect(bind).get_check_constraints("cognition_proposals")
@@ -286,7 +316,7 @@ class PublicationStore:
                                 if repo.head() != head:
                                     raise RecoveryRequired("Migration baseline changed")
                         active_id = latest.id if latest else None
-                    bind.execute(CognitionState.__table__.insert().values(id=1, active_version_id=active_id))
+                    bind.execute(CognitionState.__table__.insert().values(ID=1, active_version_id=active_id))
                     for revision in sorted({1, 2} - revisions):
                         bind.execute(SchemaRevision.__table__.insert().values(
                             revision=revision, applied_at=utc_now(), reason=reason))
@@ -299,7 +329,7 @@ class PublicationStore:
 
     @staticmethod
     def ensure_ready(session: Session) -> None:
-        if session.get(SchemaRevision, 2) is None:
+        if session.scalar(select(SchemaRevision.revision).where(SchemaRevision.revision == 2)) is None:
             raise PublicationError("Run the revision 2 publication migration before using managed cognition")
 
     @staticmethod

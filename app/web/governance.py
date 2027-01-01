@@ -5,34 +5,36 @@ from sqlalchemy import JSON, DateTime, String
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.database import BusinessAuditColumns
+
 from app.cognition.patch import diff_text, terminal_text
 from app.cognition.repository import canonical, digest
 from app.cognition.review import managed_review
 from app.cognition.store import utc_now
 from app.evolution.service import _redact, safe_text
 from app.evolution.store import _time
-from app.web.operations import WebBase, WebSchema
+from app.web.operations import WebBase, require_web_record_schema
 from app.web.security import WebError
 
 
 def require_schema(session):
-    if session.get(WebSchema, 2) is None:
-        raise WebError(503, "migration_required", "请先完成 V1.1 工作台迁移。")
+    require_web_record_schema(session, "请先完成工作台治理数据库迁移。")
 
 
-class GovernanceOperation(WebBase):
+class GovernanceOperation(BusinessAuditColumns, WebBase):
     __tablename__ = "web_governance_operations"
-    request_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    action: Mapped[str] = mapped_column(String(12))
-    actor: Mapped[str] = mapped_column(String(32))
-    target: Mapped[str] = mapped_column(String(36), index=True)
-    digest: Mapped[str] = mapped_column(String(64))
-    signature: Mapped[str] = mapped_column(String(64))
-    reason: Mapped[str] = mapped_column(String(1000))
-    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    result: Mapped[dict | None] = mapped_column(JSON)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = {"comment": "工作台人工治理操作回执"}
+    request_id: Mapped[str] = mapped_column("ID", String(36), primary_key=True, comment="人工治理请求的幂等主键")
+    action: Mapped[str] = mapped_column(String(12), comment="审核、发布、生效、撤销或恢复命令")
+    actor: Mapped[str] = mapped_column(String(32), comment="通过工作台验证的人工治理入口")
+    target: Mapped[str] = mapped_column(String(36), index=True, comment="本次命令操作的目标编号")
+    digest: Mapped[str] = mapped_column(String(64), comment="人工核对的候选内容或计划指纹")
+    signature: Mapped[str] = mapped_column(String(64), comment="幂等请求的完整业务摘要")
+    reason: Mapped[str] = mapped_column(String(1000), comment="本人填写的治理操作理由")
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="本次人工凭证通过验证的原始时刻")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="治理请求预留的原始时刻")
+    result: Mapped[dict | None] = mapped_column(JSON, comment="治理结果或恢复回执")
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="回执完成的原始时刻")
 
 
 def publication_plan(plan, offset, expected_digest):

@@ -1,47 +1,54 @@
 """Workbench schema, question history, and the ledger for explicit writes."""
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, String, bindparam, func, inspect, literal, select, true, update
+from sqlalchemy import CheckConstraint, DateTime, String, func, inspect, literal, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
-from app.cognition.store import PublicationStore
+from app.cognition.store import PublicationBase, PublicationStore
+from app.database import BusinessAuditColumns
+from app.evaluation.models import EvaluationBase, EvaluationError
+from app.evaluation.store import EvaluationStore
+from app.evolution.models import EvolutionBase
 from app.evolution.service import save_decision
 from app.evolution.store import _time
 from app.memory.service import Memory, get_live_feedback, serialize
+from app.schema_migration import upgrade_business_tables, upgrade_legacy_feedback_table
 from app.time_format import BEIJING, format_beijing_time
 from app.web.models import WebBase, WebQuestion
 from app.web.pymold_query import QueryBody, QueryCondition, apply_query_body
 from app.web.security import WebError
 
-SCHEMA_REVISION = 6
+SCHEMA_REVISION = 7
 QUESTION_ACTOR = "local_web_session"
 
 
-class WebSchema(WebBase):
+class WebSchema(BusinessAuditColumns, WebBase):
     __tablename__ = "web_schema_revision"
-    revision: Mapped[int] = mapped_column(primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    actor: Mapped[str] = mapped_column(String(32))
+    __table_args__ = {"comment": "工作台及系统公共字段迁移记录"}
+    revision: Mapped[int] = mapped_column(primary_key=True, comment="工作台数据库结构修订号")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="迁移生效的原始时刻")
+    actor: Mapped[str] = mapped_column(String(32), comment="执行迁移的操作入口")
 
 
-class WebOperation(WebBase):
+class WebOperation(BusinessAuditColumns, WebBase):
     __tablename__ = "web_operations"
     __table_args__ = (
         CheckConstraint("kind IN ('decision','feedback')"),
         CheckConstraint("state IN ('pending','completed','failed')"),
         CheckConstraint("(state = 'completed') = (object_id IS NOT NULL)"),
+        {"comment": "工作台显式写入的幂等流水"},
     )
-    request_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    kind: Mapped[str] = mapped_column(String(16))
-    signature: Mapped[str] = mapped_column(String(64))
-    actor: Mapped[str] = mapped_column(String(32))
-    state: Mapped[str] = mapped_column(String(16), index=True)
-    object_id: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    request_id: Mapped[str] = mapped_column("ID", String(36), primary_key=True, comment="工作台写入请求的幂等主键")
+    kind: Mapped[str] = mapped_column(String(16), comment="决策保存或反馈录入")
+    signature: Mapped[str] = mapped_column(String(64), comment="幂等请求的内容摘要")
+    actor: Mapped[str] = mapped_column(String(32), comment="已授权的本地写入入口")
+    state: Mapped[str] = mapped_column(String(16), index=True, comment="写入请求的当前阶段")
+    object_id: Mapped[str | None] = mapped_column(String(64), comment="完成后生成的业务对象编号")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="收到写入请求的原始时刻")
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="写入事务结束的原始时刻")
 
 
 def _migrate_question_revision_four(bind):
@@ -99,63 +106,9 @@ def _migrate_question_revision_five(bind):
 
 
 def _migrate_feedback_revision_six(bind, tables, attempt_table):
-    postgres = bind.dialect.name == "postgresql"
-    update_type = "TIMESTAMP(0) WITHOUT TIME ZONE" if postgres else "DATETIME"
     for table in (Memory.__table__, attempt_table):
-        name = table.name
-        if name not in tables:
-            continue
-        columns = {column["name"] for column in inspect(bind).get_columns(name)}
-        if set(table.c.keys()) <= columns:
-            # The memory initializer already uses the new mapping on a fresh database.
-            continue
-        if not {"id", "created_at"} <= columns:
-            raise WebError(503, "schema_unavailable", "反馈管理数据库版本不受支持。")
-        memory = table is Memory.__table__
-        deleted_check = "" if memory else (
-            ' CONSTRAINT ck_analysis_deleted_inactive CHECK ("DELETED" = 0 OR active_slot IS NULL)'
-        )
-        for statement in (
-            'RENAME COLUMN id TO "ID"',
-            'RENAME COLUMN created_at TO "CREATE_TIME"',
-            'ADD COLUMN "ENABLE" INTEGER NOT NULL DEFAULT 1',
-            'ADD COLUMN "SEQUENCE" INTEGER NOT NULL DEFAULT 0',
-            'ADD COLUMN "REMARK" TEXT',
-            f'ADD COLUMN "UPDATE_TIME" {update_type}',
-            'ADD COLUMN "CREATE_USER" VARCHAR(64)',
-            'ADD COLUMN "UPDATE_USER" VARCHAR(64)',
-            'ADD COLUMN "DELETED" INTEGER NOT NULL DEFAULT 0' + deleted_check,
-        ):
-            bind.exec_driver_sql(f"ALTER TABLE {name} {statement}")
-        actor = "COALESCE(NULLIF(SUBSTR(source, 1, 64), ''), 'legacy_migration')" if memory else "'local_web_session'"
-        bind.exec_driver_sql(f'UPDATE {name} SET "CREATE_USER" = {actor}, "UPDATE_USER" = {actor}')
-        if postgres:
-            bind.exec_driver_sql(
-                f'UPDATE {name} SET "SEQUENCE" = MOD(EXTRACT(MICROSECONDS FROM "CREATE_TIME")::integer, 1000000)'
-            )
-            bind.exec_driver_sql(
-                f'ALTER TABLE {name} ALTER COLUMN "CREATE_TIME" TYPE TIMESTAMP(0) WITHOUT TIME ZONE '
-                """USING date_trunc('second', "CREATE_TIME" AT TIME ZONE 'Asia/Shanghai')"""
-            )
-            bind.exec_driver_sql(f'UPDATE {name} SET "UPDATE_TIME" = "CREATE_TIME"')
-            if not memory:
-                bind.exec_driver_sql(f'ALTER TABLE {name} ALTER COLUMN "ID" TYPE VARCHAR(64)')
-        else:
-            rows = bind.exec_driver_sql(f'SELECT "ID", "CREATE_TIME" FROM {name}').all()
-            values = []
-            for row_id, raw_time in rows:
-                created_at = datetime.fromisoformat(raw_time)
-                values.append({"row_id": row_id, "created": created_at, "sequence": created_at.microsecond})
-            if values:
-                # Use the same SQLite datetime encoding as new rows so equal seconds sort by SEQUENCE.
-                created = bindparam("created", type_=table.c.CREATE_TIME.type)
-                bind.execute(table.update().where(table.c.ID == bindparam("row_id")).values(
-                    CREATE_TIME=created, UPDATE_TIME=created, SEQUENCE=bindparam("sequence"),
-                ), values)
-        for index in table.indexes:
-            index.create(bind, checkfirst=True)
-        if not memory:
-            bind.exec_driver_sql("DROP INDEX IF EXISTS ix_web_analysis_attempts_feedback_id")
+        if table.name in tables:
+            upgrade_legacy_feedback_table(bind, table)
 
 
 def migrate(engine) -> None:
@@ -163,7 +116,12 @@ def migrate(engine) -> None:
     from app.web.governance import GovernanceOperation
 
     try:
-        with PublicationStore(engine).lock(advisory_key=0x44434F53574542, file_suffix="web-migration") as connection:
+        publication = PublicationStore(engine)
+        with (
+            publication.lock(),
+            EvaluationStore(engine).lock(),
+            publication.lock(advisory_key=0x44434F53574542, file_suffix="web-migration") as connection,
+        ):
             with (connection.begin() if connection is not None else engine.begin()) as transaction:
                 bind = connection if connection is not None else transaction
                 tables = set(inspect(bind).get_table_names())
@@ -196,22 +154,35 @@ def migrate(engine) -> None:
                     WebSchema.__table__, WebOperation.__table__, AnalysisAttempt.__table__,
                     AnalysisCall.__table__, GovernanceOperation.__table__, WebQuestion.__table__,
                 ])
+                if 7 not in revisions:
+                    business_tables = (
+                        Memory.__table__, *EvolutionBase.metadata.sorted_tables, *PublicationBase.metadata.sorted_tables,
+                        *EvaluationBase.metadata.sorted_tables, *WebBase.metadata.sorted_tables,
+                    )
+                    missing = {table.name for table in business_tables} - set(inspect(bind).get_table_names())
+                    if missing:
+                        raise WebError(503, "migration_required", "现有数据库缺少业务表，请先完成各模块初始化。")
+                    upgrade_business_tables(bind, business_tables)
                 for revision in sorted(target_revisions - revisions):
                     bind.execute(WebSchema.__table__.insert().values(
                         revision=revision, created_at=datetime.now(timezone.utc), actor="local_operator",
                     ))
-    except (SQLAlchemyError, PublicationError):
+    except (SQLAlchemyError, PublicationError, EvaluationError):
         raise WebError(503, "migration_failed", "无法完成工作台迁移，请检查数据库与迁移权限。") from None
 
 
 def _require_question_schema(session):
-    if session.get(WebSchema, 5) is None:
+    if session.scalar(select(WebSchema.revision).where(WebSchema.revision == 5)) is None:
         raise WebError(503, "migration_required", "请先完成提问记录的工作台迁移。")
 
 
+def require_web_record_schema(session, message="请先完成工作台 revision 7 迁移。"):
+    if session.scalar(select(WebSchema.revision).where(WebSchema.revision == 7)) is None:
+        raise WebError(503, "migration_required", message)
+
+
 def require_feedback_schema(session):
-    if session.get(WebSchema, 6) is None:
-        raise WebError(503, "migration_required", "请先完成反馈管理的工作台迁移。")
+    require_web_record_schema(session, "请先完成反馈管理的工作台迁移。")
 
 
 def record_question(engine, submission_id, question):
@@ -299,6 +270,7 @@ def delete_question(engine, question_id):
 
 def pending(engine) -> list[dict]:
     with Session(engine) as session:
+        require_web_record_schema(session)
         rows = session.scalars(select(WebOperation).where(WebOperation.state == "pending")
                                .order_by(WebOperation.created_at, WebOperation.request_id).limit(50))
         return [{"request_id": row.request_id, "kind": row.kind, "created_at": _time(row.created_at)} for row in rows]
@@ -307,6 +279,7 @@ def pending(engine) -> list[dict]:
 def reconcile(engine, request_id: str) -> dict:
     """Close an uncommitted attempt after the operator checks transport and history."""
     with Session(engine) as session, session.begin():
+        require_web_record_schema(session)
         row = session.get(WebOperation, request_id, with_for_update=True)
         if row is None:
             raise WebError(404, "not_found", "没有该写入记录。")
@@ -327,8 +300,8 @@ class Journal:
             try:
                 if kind == "feedback":
                     require_feedback_schema(session)
-                elif session.get(WebSchema, 1) is None:
-                    raise WebError(503, "migration_required", "请先执行工作台显式迁移。")
+                else:
+                    require_web_record_schema(session)
                 session.add(WebOperation(
                     request_id=request_id, kind=kind, signature=signature, actor="local_web_session",
                     state="pending", created_at=datetime.now(timezone.utc),
@@ -371,8 +344,7 @@ class Journal:
         with Session(self.engine) as session:
             try:
                 with session.begin():
-                    if session.get(WebSchema, 1) is None:
-                        raise WebError(503, "migration_required", "请先执行工作台显式迁移。")
+                    require_web_record_schema(session)
                     entry = WebOperation(request_id=draft_id, kind="decision", signature=signature,
                                          actor="local_web_session", state="pending",
                                          created_at=datetime.now(timezone.utc))

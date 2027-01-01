@@ -2,7 +2,7 @@
 import os
 from contextlib import contextmanager
 
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore
 from app.evaluation.models import EvaluationBase, EvaluationError, EvaluationSchema, check_text, fingerprint, utcnow
 from app.memory.service import configured_engine
+from app.schema_migration import upgrade_business_tables
 
 
 def require_evaluation() -> None:
@@ -58,7 +59,7 @@ class EvaluationStore:
     def tx(self, connection=None):
         try:
             with Session(connection if connection is not None else self.engine) as session, session.begin():
-                if session.get(EvaluationSchema, 1) is None:
+                if session.scalar(select(EvaluationSchema.revision).where(EvaluationSchema.revision == 1)) is None:
                     raise EvaluationError("Run the explicit V0.7 evaluation migration first")
                 yield session
         except SQLAlchemyError:
@@ -87,5 +88,7 @@ class EvaluationStore:
                     EvaluationBase.metadata.create_all(bind)
                     if not revisions:
                         bind.execute(table.insert().values(revision=1, applied_at=utcnow(), reason=reason))
+                    else:
+                        upgrade_business_tables(bind, EvaluationBase.metadata.sorted_tables, legacy_only=True)
             except SQLAlchemyError:
                 raise EvaluationError("Evaluation migration failed") from None

@@ -12,6 +12,7 @@ from app.evolution.models import (
     CognitionProposal, CognitionReviewEvent, DecisionRun, EvolutionBase, ProposalStatus, ReviewAction,
 )
 from app.memory.service import Memory, get_live_feedback, serialize as serialize_memory
+from app.schema_migration import upgrade_business_tables, upgrade_legacy_feedback_table
 
 
 class EvolutionError(ValueError):
@@ -61,9 +62,17 @@ class EvolutionStore:
 
     def initialize(self) -> None:
         try:
-            if not inspect(self.engine).has_table(Memory.__tablename__):
-                raise EvolutionError("Initialize the existing memory tables with app.memory.cli init first")
-            EvolutionBase.metadata.create_all(self.engine)
+            with self.engine.begin() as connection:
+                tables = set(inspect(connection).get_table_names())
+                if Memory.__tablename__ not in tables:
+                    raise EvolutionError("Initialize the existing memory tables with app.memory.cli init first")
+                if upgrade_legacy_feedback_table(connection, Memory.__table__):
+                    upgrade_business_tables(connection, (Memory.__table__,))
+                upgrade_business_tables(
+                    connection, (table for table in EvolutionBase.metadata.sorted_tables if table.name in tables),
+                    legacy_only=True,
+                )
+                EvolutionBase.metadata.create_all(connection)
         except SQLAlchemyError:
             raise EvolutionError("Evolution migration failed; check the selected database and permissions") from None
 

@@ -4,12 +4,13 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 from uuid import uuid4
 
-from sqlalchemy import JSON, Date, Index, String, Text, bindparam, create_engine, func, literal, or_, select, union_all
+from sqlalchemy import JSON, Date, Index, String, Text, bindparam, create_engine, func, inspect, literal, or_, select, union_all
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from app.database import BusinessRecordColumns
+from app.schema_migration import upgrade_business_tables, upgrade_legacy_feedback_table
 from app.time_format import beijing_time
 
 
@@ -21,15 +22,17 @@ class Memory(BusinessRecordColumns, Base):
     __tablename__ = 'personal_memory'
     __table_args__ = (Index(
         'ix_personal_memory_live_order', 'kind', 'DELETED', 'occurred_on', 'CREATE_TIME', 'SEQUENCE', 'ID',
-    ),)
-    id: Mapped[str] = mapped_column('ID', String(64), primary_key=True)
-    kind: Mapped[str] = mapped_column(String(24), index=True)
-    title: Mapped[str] = mapped_column(String(250))
-    body: Mapped[str] = mapped_column(Text)
-    source: Mapped[str] = mapped_column(String(250))
-    status: Mapped[str] = mapped_column(String(32), index=True)
-    occurred_on: Mapped[date] = mapped_column(Date)
-    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    ),
+        {"comment": "个人经历、决策及反馈记忆"},
+    )
+    id: Mapped[str] = mapped_column('ID', String(64), primary_key=True, comment="记忆记录编号，保留历史编号长度")
+    kind: Mapped[str] = mapped_column(String(24), index=True, comment="经历、历史决策或反馈")
+    title: Mapped[str] = mapped_column(String(250), comment="记忆标题")
+    body: Mapped[str] = mapped_column(Text, comment="记忆正文")
+    source: Mapped[str] = mapped_column(String(250), comment="记忆的录入或导入入口")
+    status: Mapped[str] = mapped_column(String(32), index=True, comment="记忆证据状态")
+    occurred_on: Mapped[date] = mapped_column(Date, comment="经历、决策或反馈的发生日期")
+    details: Mapped[dict] = mapped_column(JSON, default=dict, comment="各类记忆的结构化补充信息")
 
 
 def _clean(value: str, name: str, maximum: int) -> str:
@@ -68,7 +71,12 @@ class MemoryStore:
         self.engine = engine
 
     def initialize(self) -> None:
-        Base.metadata.create_all(self.engine)
+        with self.engine.begin() as connection:
+            if inspect(connection).has_table(Memory.__tablename__):
+                upgrade_legacy_feedback_table(connection, Memory.__table__)
+                upgrade_business_tables(connection, (Memory.__table__,))
+            else:
+                Base.metadata.create_all(connection)
 
     def add(self, *, kind: str, title: str, body: str, source: str,
             occurred_on: date, details: dict | None = None, record_id: str | None = None,

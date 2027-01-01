@@ -11,7 +11,7 @@ from app.agent.service import ModelReadTimeout, model_read_timeout_seconds
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore, utc_now
-from app.database import BusinessRecordColumns
+from app.database import BusinessAuditColumns, BusinessRecordColumns
 from app.evolution.models import CognitionProposal
 from app.evolution.store import AnalysisFailure, EvolutionError, _time
 from app.memory.service import Memory, get_live_feedback, serialize
@@ -43,26 +43,28 @@ class AnalysisAttempt(BusinessRecordColumns, WebBase):
         CheckConstraint("(active_slot IS NOT NULL) = (state IN ('queued', 'running'))"),
         CheckConstraint('"DELETED" = 0 OR active_slot IS NULL', name="ck_analysis_deleted_inactive"),
         Index("ix_web_analysis_attempts_feedback_order", "feedback_id", "DELETED", "CREATE_TIME", "SEQUENCE", "ID"),
+        {"comment": "反馈分析尝试"},
     )
-    id: Mapped[str] = mapped_column("ID", String(64), primary_key=True)
-    feedback_id: Mapped[str] = mapped_column(String(64))
-    signature: Mapped[str] = mapped_column(String(64))
-    reanalyze: Mapped[bool]
-    state: Mapped[str] = mapped_column(String(24))
-    active_slot: Mapped[int | None]
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    proposal_id: Mapped[str | None] = mapped_column(String(36))
-    error_code: Mapped[str | None] = mapped_column(String(40))
-    report: Mapped[dict | None] = mapped_column(JSON)
+    id: Mapped[str] = mapped_column("ID", String(64), primary_key=True, comment="分析尝试编号，同时作为分析请求幂等键")
+    feedback_id: Mapped[str] = mapped_column(String(64), comment="被分析的反馈编号")
+    signature: Mapped[str] = mapped_column(String(64), comment="分析请求内容摘要")
+    reanalyze: Mapped[bool] = mapped_column(comment="是否经授权重新分析")
+    state: Mapped[str] = mapped_column(String(24), comment="任务排队、执行或终态")
+    active_slot: Mapped[int | None] = mapped_column(comment="活跃分析占用的唯一槽位")
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="分析结束的原始时刻")
+    proposal_id: Mapped[str | None] = mapped_column(String(36), comment="分析生成的候选规则编号")
+    error_code: Mapped[str | None] = mapped_column(String(40), comment="分析错误码")
+    report: Mapped[dict | None] = mapped_column(JSON, comment="分析报告与校验痕迹")
 
 
-class AnalysisCall(WebBase):
+class AnalysisCall(BusinessAuditColumns, WebBase):
     """Immutable budget ledger. Retain exact timestamps and the composite charge key."""
 
     __tablename__ = "web_analysis_calls"
-    attempt_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    ordinal: Mapped[int] = mapped_column(primary_key=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    __table_args__ = {"comment": "单次模型分析调用的计费流水"}
+    attempt_id: Mapped[str] = mapped_column(String(36), primary_key=True, comment="消耗预算的分析尝试编号")
+    ordinal: Mapped[int] = mapped_column(primary_key=True, comment="本次分析中的调用顺序")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, comment="预算计算使用的模型调用原始时刻")
 
 
 def attempt_view(row):

@@ -23,7 +23,7 @@ def _show(value: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("init", help="Create only the evolution tables and indexes in the selected database")
+    commands.add_parser("init", help="Create or upgrade the evolution tables in the selected database")
     list_parser = commands.add_parser("list")
     list_parser.add_argument("--status", choices=["pending_review", "approved_pending_publication", "rejected", "stale", "published"])
     list_parser.add_argument("--limit", type=int, default=10)
