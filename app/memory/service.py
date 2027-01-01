@@ -4,26 +4,31 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 from uuid import uuid4
 
-from sqlalchemy import JSON, Date, DateTime, String, Text, bindparam, create_engine, func, literal, or_, select, union_all
+from sqlalchemy import JSON, Date, Index, String, Text, bindparam, create_engine, func, literal, or_, select, union_all
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+from app.database import BusinessRecordColumns
+from app.time_format import beijing_time
 
 
 class Base(DeclarativeBase):
     pass
 
 
-class Memory(Base):
+class Memory(BusinessRecordColumns, Base):
     __tablename__ = 'personal_memory'
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    __table_args__ = (Index(
+        'ix_personal_memory_live_order', 'kind', 'DELETED', 'occurred_on', 'CREATE_TIME', 'SEQUENCE', 'ID',
+    ),)
+    id: Mapped[str] = mapped_column('ID', String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(24), index=True)
     title: Mapped[str] = mapped_column(String(250))
     body: Mapped[str] = mapped_column(Text)
     source: Mapped[str] = mapped_column(String(250))
     status: Mapped[str] = mapped_column(String(32), index=True)
     occurred_on: Mapped[date] = mapped_column(Date)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     details: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
@@ -49,7 +54,13 @@ def configured_engine() -> Engine:
 def serialize(row: Memory) -> dict:
     return dict(id=row.id, kind=row.kind, title=row.title, body=row.body,
                 source=row.source, status=row.status, occurred_on=row.occurred_on.isoformat(),
-                created_at=row.created_at.isoformat(), details=row.details)
+                created_at=row.create_time.isoformat(), details=row.details)
+
+
+def get_live_feedback(session: Session, feedback_id: str) -> Memory | None:
+    return session.scalar(select(Memory).where(
+        Memory.id == feedback_id, Memory.kind == "feedback", Memory.deleted == 0,
+    ))
 
 
 class MemoryStore:
@@ -75,8 +86,9 @@ class MemoryStore:
         values = dict(kind=kind, title=title, body=body, source=source, status=status,
                       occurred_on=occurred_on, details=details)
         record_id = _clean(record_id, 'id', 64) if record_id else str(uuid4())
+
         def existing_result(row: Memory) -> dict:
-            if any(getattr(row, key) != value for key, value in values.items()):
+            if row.deleted or any(getattr(row, key) != value for key, value in values.items()):
                 raise ValueError('Existing ID has different content; refusing to overwrite')
             return serialize(row)
 
@@ -84,7 +96,11 @@ class MemoryStore:
             existing = active.get(Memory, record_id)
             if existing is not None:
                 return existing_result(existing)
-            row = Memory(id=record_id, created_at=datetime.now(timezone.utc), **values)
+            now = datetime.now(timezone.utc)
+            recorded_at = beijing_time(now).replace(microsecond=0)
+            actor = source[:64]
+            row = Memory(id=record_id, create_time=recorded_at, update_time=recorded_at, sequence=now.microsecond,
+                         create_user=actor, update_user=actor, **values)
             active.add(row)
             active.flush()
             return serialize(row)
@@ -108,8 +124,10 @@ class MemoryStore:
             raise ValueError('limit must be between 1 and 20')
         if kind not in (None, 'experience', 'decision', 'feedback'):
             raise ValueError('Invalid memory kind')
-        stmt = select(Memory).where(or_(Memory.title.icontains(query, autoescape=True),
-                                       Memory.body.icontains(query, autoescape=True)))
+        stmt = select(Memory).where(
+            Memory.deleted == 0,
+            or_(Memory.title.icontains(query, autoescape=True), Memory.body.icontains(query, autoescape=True)),
+        )
         if kind:
             stmt = stmt.where(Memory.kind == kind)
         stmt = stmt.order_by(*_ORDER).limit(limit)
@@ -134,7 +152,7 @@ class MemoryStore:
             return [serialize(row) for row in session.scalars(_group_query(len(groups)), params)]
 
 
-_ORDER = (Memory.occurred_on.desc(), Memory.created_at.desc(), Memory.id)
+_ORDER = (Memory.occurred_on.desc(), Memory.create_time.desc(), Memory.sequence.desc(), Memory.id.desc())
 
 
 @lru_cache(maxsize=16)
@@ -145,7 +163,7 @@ def _group_query(count: int):
         term = bindparam(f"term_{index}")
         matches = or_(Memory.title.icontains(term, escape="/"), Memory.body.icontains(term, escape="/"))
         # SQLite requires a subquery around each ordered and limited UNION branch.
-        hits = (select(Memory.id).where(Memory.kind == bindparam(f"kind_{index}"), matches)
+        hits = (select(Memory.id).where(Memory.deleted == 0, Memory.kind == bindparam(f"kind_{index}"), matches)
                 .order_by(*_ORDER).limit(bindparam("per_group")).subquery())
         branches.append(select(literal(index).label("position"), hits.c.id))
     groups = union_all(*branches).subquery()

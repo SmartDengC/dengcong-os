@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.evolution.models import (
     CognitionProposal, CognitionReviewEvent, DecisionRun, EvolutionBase, ProposalStatus, ReviewAction,
 )
-from app.memory.service import Memory, serialize as serialize_memory
+from app.memory.service import Memory, get_live_feedback, serialize as serialize_memory
 
 
 class EvolutionError(ValueError):
@@ -100,8 +100,8 @@ class EvolutionStore:
 
     def get_feedback(self, feedback_id: str) -> dict:
         with self._session() as session:
-            row = session.get(Memory, feedback_id)
-            if row is None or row.kind != "feedback":
+            row = get_live_feedback(session, feedback_id)
+            if row is None:
                 raise EvolutionError("Feedback not found")
             return serialize_memory(row)
 

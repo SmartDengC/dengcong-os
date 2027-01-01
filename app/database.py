@@ -16,8 +16,8 @@ class BeijingTimestamp(TypeDecorator):
     cache_ok = True
 
     def load_dialect_impl(self, dialect):
-        column_type = TIMESTAMP(precision=0) if dialect.name == "postgresql" else DateTime()
-        return dialect.type_descriptor(column_type)
+        # Let SQLAlchemy adapt the selected type without dropping PostgreSQL's DDL precision.
+        return TIMESTAMP(precision=0) if dialect.name == "postgresql" else DateTime()
 
     def process_bind_param(self, value, dialect):
         if value is not None:

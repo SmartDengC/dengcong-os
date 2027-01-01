@@ -11,9 +11,13 @@ from app.cognition.review import managed_review
 from app.cognition.store import utc_now
 from app.evolution.service import _redact, safe_text
 from app.evolution.store import _time
-from app.web.analysis import require_schema
-from app.web.operations import WebBase
+from app.web.operations import WebBase, WebSchema
 from app.web.security import WebError
+
+
+def require_schema(session):
+    if session.get(WebSchema, 2) is None:
+        raise WebError(503, "migration_required", "请先完成 V1.1 工作台迁移。")
 
 
 class GovernanceOperation(WebBase):

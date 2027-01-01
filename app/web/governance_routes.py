@@ -117,6 +117,7 @@ def governance_routes(services, security):
             raise forbidden()
         require_evolution()
         if worker is None:
+            await asyncio.to_thread(lambda: AnalysisStore(services.engine_factory()).check_schema())
             raise WebError(503, "analysis_unavailable", "分析执行器不可用，请检查迁移与服务配置。", retryable=True)
         analysis = worker
         attempt, created = await asyncio.to_thread(

@@ -1,7 +1,7 @@
 """Workbench schema, question history, and the ledger for explicit writes."""
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, String, func, inspect, literal, select, true, update
+from sqlalchemy import CheckConstraint, DateTime, String, bindparam, func, inspect, literal, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -10,13 +10,13 @@ from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore
 from app.evolution.service import save_decision
 from app.evolution.store import _time
-from app.memory.service import Memory, serialize
+from app.memory.service import Memory, get_live_feedback, serialize
 from app.time_format import BEIJING, format_beijing_time
 from app.web.models import WebBase, WebQuestion
 from app.web.pymold_query import QueryBody, QueryCondition, apply_query_body
 from app.web.security import WebError
 
-SCHEMA_REVISION = 5
+SCHEMA_REVISION = 6
 QUESTION_ACTOR = "local_web_session"
 
 
@@ -98,6 +98,66 @@ def _migrate_question_revision_five(bind):
     )
 
 
+def _migrate_feedback_revision_six(bind, tables, attempt_table):
+    postgres = bind.dialect.name == "postgresql"
+    update_type = "TIMESTAMP(0) WITHOUT TIME ZONE" if postgres else "DATETIME"
+    for table in (Memory.__table__, attempt_table):
+        name = table.name
+        if name not in tables:
+            continue
+        columns = {column["name"] for column in inspect(bind).get_columns(name)}
+        if set(table.c.keys()) <= columns:
+            # The memory initializer already uses the new mapping on a fresh database.
+            continue
+        if not {"id", "created_at"} <= columns:
+            raise WebError(503, "schema_unavailable", "反馈管理数据库版本不受支持。")
+        memory = table is Memory.__table__
+        deleted_check = "" if memory else (
+            ' CONSTRAINT ck_analysis_deleted_inactive CHECK ("DELETED" = 0 OR active_slot IS NULL)'
+        )
+        for statement in (
+            'RENAME COLUMN id TO "ID"',
+            'RENAME COLUMN created_at TO "CREATE_TIME"',
+            'ADD COLUMN "ENABLE" INTEGER NOT NULL DEFAULT 1',
+            'ADD COLUMN "SEQUENCE" INTEGER NOT NULL DEFAULT 0',
+            'ADD COLUMN "REMARK" TEXT',
+            f'ADD COLUMN "UPDATE_TIME" {update_type}',
+            'ADD COLUMN "CREATE_USER" VARCHAR(64)',
+            'ADD COLUMN "UPDATE_USER" VARCHAR(64)',
+            'ADD COLUMN "DELETED" INTEGER NOT NULL DEFAULT 0' + deleted_check,
+        ):
+            bind.exec_driver_sql(f"ALTER TABLE {name} {statement}")
+        actor = "COALESCE(NULLIF(SUBSTR(source, 1, 64), ''), 'legacy_migration')" if memory else "'local_web_session'"
+        bind.exec_driver_sql(f'UPDATE {name} SET "CREATE_USER" = {actor}, "UPDATE_USER" = {actor}')
+        if postgres:
+            bind.exec_driver_sql(
+                f'UPDATE {name} SET "SEQUENCE" = MOD(EXTRACT(MICROSECONDS FROM "CREATE_TIME")::integer, 1000000)'
+            )
+            bind.exec_driver_sql(
+                f'ALTER TABLE {name} ALTER COLUMN "CREATE_TIME" TYPE TIMESTAMP(0) WITHOUT TIME ZONE '
+                """USING date_trunc('second', "CREATE_TIME" AT TIME ZONE 'Asia/Shanghai')"""
+            )
+            bind.exec_driver_sql(f'UPDATE {name} SET "UPDATE_TIME" = "CREATE_TIME"')
+            if not memory:
+                bind.exec_driver_sql(f'ALTER TABLE {name} ALTER COLUMN "ID" TYPE VARCHAR(64)')
+        else:
+            rows = bind.exec_driver_sql(f'SELECT "ID", "CREATE_TIME" FROM {name}').all()
+            values = []
+            for row_id, raw_time in rows:
+                created_at = datetime.fromisoformat(raw_time)
+                values.append({"row_id": row_id, "created": created_at, "sequence": created_at.microsecond})
+            if values:
+                # Use the same SQLite datetime encoding as new rows so equal seconds sort by SEQUENCE.
+                created = bindparam("created", type_=table.c.CREATE_TIME.type)
+                bind.execute(table.update().where(table.c.ID == bindparam("row_id")).values(
+                    CREATE_TIME=created, UPDATE_TIME=created, SEQUENCE=bindparam("sequence"),
+                ), values)
+        for index in table.indexes:
+            index.create(bind, checkfirst=True)
+        if not memory:
+            bind.exec_driver_sql("DROP INDEX IF EXISTS ix_web_analysis_attempts_feedback_id")
+
+
 def migrate(engine) -> None:
     from app.web.analysis import AnalysisAttempt, AnalysisCall
     from app.web.governance import GovernanceOperation
@@ -122,13 +182,16 @@ def migrate(engine) -> None:
                         raise WebError(503, "schema_unavailable", "工作台数据库版本不受支持。")
                 else:
                     revisions = set()
-                if WebQuestion.__tablename__ in tables and 5 not in revisions:
-                    if bind.dialect.name == "sqlite":
-                        # The default sqlite driver transaction mode does not begin on DDL.
+                if revisions != target_revisions and bind.dialect.name == "sqlite":
+                    # The default sqlite driver transaction mode does not begin on DDL.
+                    if not bind.connection.driver_connection.in_transaction:
                         bind.exec_driver_sql("BEGIN")
+                if WebQuestion.__tablename__ in tables and 5 not in revisions:
                     if 4 not in revisions:
                         _migrate_question_revision_four(bind)
                     _migrate_question_revision_five(bind)
+                if 6 not in revisions:
+                    _migrate_feedback_revision_six(bind, tables, AnalysisAttempt.__table__)
                 WebBase.metadata.create_all(bind, tables=[
                     WebSchema.__table__, WebOperation.__table__, AnalysisAttempt.__table__,
                     AnalysisCall.__table__, GovernanceOperation.__table__, WebQuestion.__table__,
@@ -144,6 +207,11 @@ def migrate(engine) -> None:
 def _require_question_schema(session):
     if session.get(WebSchema, 5) is None:
         raise WebError(503, "migration_required", "请先完成提问记录的工作台迁移。")
+
+
+def require_feedback_schema(session):
+    if session.get(WebSchema, 6) is None:
+        raise WebError(503, "migration_required", "请先完成反馈管理的工作台迁移。")
 
 
 def record_question(engine, submission_id, question):
@@ -257,7 +325,9 @@ class Journal:
         signature = digest(canonical(data))
         with Session(self.engine) as session:
             try:
-                if session.get(WebSchema, 1) is None:
+                if kind == "feedback":
+                    require_feedback_schema(session)
+                elif session.get(WebSchema, 1) is None:
                     raise WebError(503, "migration_required", "请先执行工作台显式迁移。")
                 session.add(WebOperation(
                     request_id=request_id, kind=kind, signature=signature, actor="local_web_session",
@@ -321,6 +391,7 @@ class Journal:
 
     def feedback(self, request_id, payload):
         with Session(self.engine) as session, session.begin():
+            require_feedback_schema(session)
             entry = session.get(WebOperation, request_id, with_for_update=True)
             row = self.services.record_feedback(
                 **payload, request_id="WEB-" + request_id, source="web_local_owner", session=session,
@@ -330,7 +401,8 @@ class Journal:
 
     def get_feedback(self, object_id):
         with Session(self.engine) as session:
-            row = session.get(Memory, object_id)
-            if row is None or row.kind != "feedback":
+            require_feedback_schema(session)
+            row = get_live_feedback(session, object_id)
+            if row is None:
                 raise WebError(503, "receipt_unavailable", "反馈凭据暂不可用。")
-            return {**serialize(row), "created_at": _time(row.created_at)}
+            return {**serialize(row), "created_at": _time(row.create_time)}
