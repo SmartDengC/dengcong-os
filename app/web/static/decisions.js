@@ -1,6 +1,16 @@
 import {api, bindForm, latest, revisionKey, sessionGuard} from "./api.js";
+import {createSpeakButton} from "./read-aloud.js";
 import {byId, checked, clear, detail, element, formValue, message, meta, mode, pill, resultList,
         row, rowButton, short, status, time} from "./ui.js";
+
+function cleanForSpeech(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+}
 
 function splitListLine(line) {
   const marker = /(`+)[^`]*\1|(^|[\s：:。；;！？!?])(?:[（(]([1-9]\d?)[)）]|([1-9]\d?)(?:[、．)]|\.(?=\s))|第([一二三四五六七八九十]|[1-9]\d?)点[、：:.．]?|(•))/g;
@@ -27,7 +37,7 @@ function splitListLine(line) {
     ...items.map((item, i) => `${points[i].number === null ? "-" : points[i].number + "."} ${item}`)];
 }
 
-export function createDecisions(navigate) {
+export function createDecisions(navigate, readAloud = null) {
   const state = {historyRun: null, next: null, abort: null};
   const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识", web_search: "联网搜索"};
   function webSearchNote(source) {
@@ -151,9 +161,31 @@ export function createDecisions(navigate) {
   function judgment(target, data) {
     clear(target);
     const analysis = data.judgment;
-    target.append(pill(data.mode === "twin" ? "模拟，非本人实际决定" : "辅助分析"));
-    target.append(element("h3", "结论"), conclusion(analysis.conclusion));
-    for (const [key, name] of [["rationale", "理由"], ["risks", "风险"], ["alternatives", "备选方案"], ["uncertainties", "不确定性"]]) {
+    const keyPrefix = `wb:${data.run_id || data.draft_id || "result"}`;
+    const speakAction = (text, label, sourceKey) => readAloud?.toggle(text, label, sourceKey);
+    const pointDefs = [["rationale", "理由"], ["risks", "风险"], ["alternatives", "备选方案"], ["uncertainties", "不确定性"]];
+    const fullParts = [];
+    if (data.inputs?.question) fullParts.push(`原始问题：${cleanForSpeech(data.inputs.question)}`);
+    if (analysis.conclusion) fullParts.push(`结论：${cleanForSpeech(analysis.conclusion)}`);
+    for (const [key, name] of pointDefs) {
+      if (analysis[key]?.length) fullParts.push(`${name}：${analysis[key].map(cleanForSpeech).join("；")}`);
+    }
+    const topRow = element("div", null, "dc-heading-row");
+    topRow.style.marginBlockStart = "0";
+    topRow.append(pill(data.mode === "twin" ? "模拟，非本人实际决定" : "辅助分析"));
+    if (readAloud && fullParts.length) {
+      topRow.append(createSpeakButton(fullParts.join("\n\n"), "全文", `${keyPrefix}:full`,
+        {onClick: speakAction, showText: true, buttonText: "朗读全文"}));
+    }
+    target.append(topRow);
+    const conclusionHead = element("div", null, "dc-heading-row");
+    conclusionHead.append(element("h3", "结论"));
+    if (readAloud && analysis.conclusion) {
+      conclusionHead.append(createSpeakButton(cleanForSpeech(analysis.conclusion), "结论",
+        `${keyPrefix}:conclusion`, {onClick: speakAction}));
+    }
+    target.append(conclusionHead, conclusion(analysis.conclusion));
+    for (const [key, name] of pointDefs) {
       if (!analysis[key]?.length) continue;
       const section = element("details", null, "detail");
       section.open = key === "rationale" || key === "risks";
@@ -163,10 +195,24 @@ export function createDecisions(navigate) {
         item.append(conclusion(point));
         list.append(item);
       }
-      section.append(element("summary", name), list);
+      const summary = element("summary");
+      const summaryText = element("span", name);
+      summary.append(summaryText);
+      if (readAloud) {
+        summary.classList.add("has-speak");
+        summary.append(createSpeakButton(analysis[key].map(cleanForSpeech).join("\n\n"), name,
+          `${keyPrefix}:${key}`, {onClick: speakAction}));
+      }
+      section.append(summary, list);
       target.append(section);
     }
-    detail(target, "原始问题", data.inputs?.question);
+    const questionNode = detail(target, "原始问题", data.inputs?.question);
+    const questionSummary = questionNode?.querySelector("summary");
+    if (readAloud && data.inputs?.question && questionSummary) {
+      questionSummary.classList.add("has-speak");
+      questionSummary.append(createSpeakButton(cleanForSpeech(data.inputs.question), "原始问题",
+        `${keyPrefix}:question`, {onClick: speakAction}));
+    }
     const evidence = element("details", null, "detail");
     evidence.append(element("summary", "证据来源"));
     for (const [key, source] of Object.entries(data.sources)) {

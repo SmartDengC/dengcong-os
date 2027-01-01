@@ -17,7 +17,7 @@ MAX_MIMO_RESPONSE = 8 * 1024 * 1024
 async def synthesize_mimo(text: str) -> bytes:
     key = os.getenv("DENGCONG_MIMO_TTS_API_KEY", "").strip()
     if not key:
-        raise WebError(503, "tts_not_configured", "MiMo 朗读尚未配置，请使用本地朗读。")
+        raise WebError(503, "tts_not_configured", "MiMo TTS 朗读尚未配置，请检查服务端 API Key。")
     voice = os.getenv("DENGCONG_MIMO_TTS_VOICE", "").strip() or "mimo_default"
     payload = {
         "model": MIMO_MODEL,

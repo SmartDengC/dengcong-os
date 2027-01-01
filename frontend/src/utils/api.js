@@ -183,3 +183,38 @@ export async function deleteQuestion(id, { signal } = {}) {
     signal,
   });
 }
+
+export async function listFeedback({ q = "", status = "", limit = 20, offset = 0, signal } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const trimmedQ = typeof q === "string" ? q.trim() : "";
+  const trimmedStatus = typeof status === "string" ? status.trim() : "";
+  if (trimmedQ) params.set("q", trimmedQ);
+  if (trimmedStatus) params.set("status", trimmedStatus);
+  return apiRequest(`/feedback?${params.toString()}`, { signal });
+}
+
+export async function getFeedbackDetail(id, { limit = 10, offset = 0, signal } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiRequest(`/feedback/${encodeURIComponent(id)}?${params.toString()}`, { signal });
+}
+
+export async function startFeedbackAnalysis(
+  id,
+  { request_id, authorize_model, reanalyze },
+  { signal } = {},
+) {
+  return apiRequest(`/feedback/${encodeURIComponent(id)}/analyses`, {
+    body: {
+      request_id,
+      authorize_model: Boolean(authorize_model),
+      reanalyze: Boolean(reanalyze),
+    },
+    signal,
+  });
+}

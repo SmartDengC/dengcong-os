@@ -10,7 +10,7 @@ import {createModelConfig} from "./model-config.js";
 
 const readAloud = createReadAloud();
 const questions = createQuestions();
-const decisions = createDecisions(navigate);
+const decisions = createDecisions(navigate, readAloud);
 const governance = createGovernance(navigate);
 const modelConfig = createModelConfig(refreshHealth);
 const {history, renderHistoryList} = decisions;
@@ -25,19 +25,23 @@ const capabilityNames = {
 const pymoldState = {
   instance: null,
   questionsInstance: null,
+  feedbackInstance: null,
   modulePromise: null,
   cssPromise: null,
   mountPromise: null,
   questionsMountPromise: null,
+  feedbackMountPromise: null,
   failed: false,
   active: false,
   questionsActive: false,
+  feedbackActive: false,
   preloadScheduled: false,
 };
 onExpired(resetSession);
 function resetPymold() {
   pymoldState.active = false;
   pymoldState.questionsActive = false;
+  pymoldState.feedbackActive = false;
   if (pymoldState.instance) {
     try { pymoldState.instance.reset(); } catch (_) { /* ignore */ }
     try { pymoldState.instance.unmount(); } catch (_) { /* ignore */ }
@@ -48,8 +52,14 @@ function resetPymold() {
     try { pymoldState.questionsInstance.unmount(); } catch (_) { /* ignore */ }
     pymoldState.questionsInstance = null;
   }
+  if (pymoldState.feedbackInstance) {
+    try { pymoldState.feedbackInstance.reset(); } catch (_) { /* ignore */ }
+    try { pymoldState.feedbackInstance.unmount(); } catch (_) { /* ignore */ }
+    pymoldState.feedbackInstance = null;
+  }
   pymoldState.mountPromise = null;
   pymoldState.questionsMountPromise = null;
+  pymoldState.feedbackMountPromise = null;
   const mount = byId("pymold-history-mount");
   if (mount) clear(mount);
   const loading = byId("pymold-history-loading");
@@ -58,6 +68,10 @@ function resetPymold() {
   if (qMount) clear(qMount);
   const qLoading = byId("pymold-questions-loading");
   if (qLoading) qLoading.hidden = false;
+  const fMount = byId("pymold-feedback-mount");
+  if (fMount) clear(fMount);
+  const fLoading = byId("pymold-feedback-loading");
+  if (fLoading) fLoading.hidden = false;
 }
 function ensurePymoldCss() {
   if (pymoldState.cssPromise) return pymoldState.cssPromise;
@@ -189,8 +203,61 @@ function ensurePymoldQuestions() {
   });
   return pymoldState.questionsMountPromise;
 }
+function setFeedbackLayoutMode(isPymold) {
+  const main = document.querySelector("main");
+  const content = document.querySelector(".content");
+  if (main) main.classList.toggle("is-feedback-pymold", isPymold);
+  if (content) content.classList.toggle("is-feedback-pymold", isPymold);
+  const wrap = byId("feedback-pymold-wrap");
+  const legacy = byId("feedback-legacy-wrap");
+  if (wrap) wrap.hidden = !isPymold;
+  if (legacy) legacy.hidden = isPymold;
+}
+function ensurePymoldFeedback(initialFeedbackId = "") {
+  if (pymoldState.feedbackInstance) {
+    pymoldState.feedbackInstance.setCsrfToken(getCsrf());
+    pymoldState.feedbackInstance.setActive(true);
+    if (initialFeedbackId) {
+      pymoldState.feedbackInstance.selectFeedback(initialFeedbackId);
+    } else {
+      pymoldState.feedbackInstance.refresh();
+    }
+    const loading = byId("pymold-feedback-loading");
+    if (loading) loading.hidden = true;
+    return Promise.resolve(pymoldState.feedbackInstance);
+  }
+  if (pymoldState.feedbackMountPromise) return pymoldState.feedbackMountPromise;
+  const mount = byId("pymold-feedback-mount");
+  const loading = byId("pymold-feedback-loading");
+  if (loading) loading.hidden = false;
+  const currentSession = sessionGuard();
+  pymoldState.feedbackMountPromise = loadPymoldModule().then((mod) => {
+    if (!currentSession()) return null;
+    if (typeof mod?.mountFeedback !== "function") {
+      throw new Error("新版反馈管理模块缺少挂载入口。");
+    }
+    clear(mount);
+    const instance = mod.mountFeedback(mount, {
+      csrfToken: getCsrf(),
+      initialFeedbackId: initialFeedbackId || "",
+      onUnauthorized: (msg) => resetSession(msg || "会话已失效，请重新登录。"),
+      onNavigateHistory: (runId) => navigate("history", runId),
+      onNavigateEvolution: (proposalId) => navigate("evolution", proposalId),
+    });
+    if (!pymoldState.feedbackActive) {
+      instance.leave();
+      instance.setActive(false);
+    }
+    pymoldState.feedbackInstance = instance;
+    if (loading) loading.hidden = true;
+    return instance;
+  }).finally(() => {
+    pymoldState.feedbackMountPromise = null;
+  });
+  return pymoldState.feedbackMountPromise;
+}
 function resetSession(note = "") {
-  readAloud.reset();
+  readAloud.reset({clearCache: true});
   questions.reset();
   resetPymold();
   endSession();
@@ -200,6 +267,7 @@ function resetSession(note = "") {
   modelConfig.reset();
   setHistoryLayoutMode(false);
   setQuestionsLayoutMode(false);
+  setFeedbackLayoutMode(false);
   byId("dev-sync-panel").hidden = true;
   status("dev-sync-status", "");
   for (const id of ["recent-runs", "history-list", "proposal-list", "version-list", "evaluation-list",
@@ -409,12 +477,28 @@ function showLegacyQuestions() {
     if (current()) message(byId("question-history-list"), error.message, true);
   });
 }
+function showLegacyFeedback(id) {
+  setFeedbackLayoutMode(false);
+  pymoldState.feedbackActive = false;
+  pymoldState.feedbackInstance?.leave();
+  pymoldState.feedbackInstance?.setActive(false);
+  const current = latest("feedback");
+  feedbackList().catch((error) => {
+    if (current()) message(byId("feedback-list"), error.message, true);
+  });
+  if (id) governance.feedbackDetail(id);
+}
 function navigate(name, id, {legacy = false} = {}) {
   if (!byId("view-" + name)) return;
   readAloud.reset();
   questions.leave();
   if (pymoldState.questionsActive && name !== "questions") {
     pymoldState.questionsInstance?.leave();
+  }
+  if (pymoldState.feedbackActive && name !== "feedback") {
+    pymoldState.feedbackInstance?.leave();
+    pymoldState.feedbackInstance?.setActive(false);
+    pymoldState.feedbackActive = false;
   }
   governance.leave();
   leavePage();
@@ -431,6 +515,7 @@ function navigate(name, id, {legacy = false} = {}) {
   if (name === "history") {
     pymoldState.questionsActive = false;
     setQuestionsLayoutMode(false);
+    setFeedbackLayoutMode(false);
     if (legacy || pymoldState.failed) {
       showLegacyHistory(id);
       return;
@@ -448,6 +533,7 @@ function navigate(name, id, {legacy = false} = {}) {
     pymoldState.active = false;
     pymoldState.instance?.setActive(false);
     setHistoryLayoutMode(false);
+    setFeedbackLayoutMode(false);
     replaceLocation("/?view=questions");
     if (legacy || pymoldState.failed) {
       showLegacyQuestions();
@@ -460,20 +546,46 @@ function navigate(name, id, {legacy = false} = {}) {
     });
     return;
   }
+  if (name === "feedback") {
+    pymoldState.active = false;
+    pymoldState.questionsActive = false;
+    pymoldState.instance?.setActive(false);
+    setHistoryLayoutMode(false);
+    setQuestionsLayoutMode(false);
+    replaceLocation(id ? "/?view=feedback&id=" + encodeURIComponent(id) : "/?view=feedback");
+    if (legacy || pymoldState.failed) {
+      showLegacyFeedback(id);
+      return;
+    }
+    pymoldState.feedbackActive = true;
+    setFeedbackLayoutMode(true);
+    ensurePymoldFeedback(id || "").catch(() => {
+      if (current() && pymoldState.feedbackActive) showLegacyFeedback(id);
+    });
+    return;
+  }
   pymoldState.active = false;
   pymoldState.questionsActive = false;
+  pymoldState.feedbackActive = false;
   pymoldState.instance?.setActive(false);
   setHistoryLayoutMode(false);
   setQuestionsLayoutMode(false);
+  setFeedbackLayoutMode(false);
   replaceLocation(name === "overview" ? "/" : "/?view=" + encodeURIComponent(name));
   if (loaders[name]) loaders[name]().catch((error) => {
     if (current()) message(byId(errors[name]), error.message, true);
   });
-  if (id && name === "feedback") governance.feedbackDetail(id);
   if (id && name === "evolution") governance.loadProposal(id);
 }
 byId("history-open-legacy")?.addEventListener("click", () => {
   navigate("history", pymoldState.instance?.getSelectedRunId() || undefined, {legacy: true});
+});
+byId("feedback-open-legacy")?.addEventListener("click", () => {
+  navigate("feedback", undefined, {legacy: true});
+});
+byId("feedback-open-pymold")?.addEventListener("click", () => {
+  pymoldState.failed = false;
+  navigate("feedback", undefined, {legacy: false});
 });
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => navigate(button.dataset.view));
 byId("menu").addEventListener("click", () => setMenu(byId("menu").getAttribute("aria-expanded") !== "true"));

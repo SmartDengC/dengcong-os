@@ -51,6 +51,34 @@ export function sourceLabel(key) {
   return SOURCE_NAMES[key] || key;
 }
 
+export const ANALYSIS_STATUS_LABELS = {
+  unanalysed: "未分析",
+  queued: "排队中",
+  running: "分析中",
+  candidate: "已生成候选",
+  no_change: "无需修改",
+  insufficient_evidence: "证据不足",
+  failed: "分析失败",
+  interrupted: "分析中断",
+};
+
+export const ANALYSIS_STATUS_OPTIONS = Object.entries(ANALYSIS_STATUS_LABELS).map(
+  ([value, label]) => ({ value, label }),
+);
+
+export function analysisStatusLabel(value) {
+  if (!value) return "—";
+  return ANALYSIS_STATUS_LABELS[value] || value;
+}
+
+export function analysisStatusTone(value) {
+  if (value === "candidate") return "success";
+  if (value === "queued" || value === "running") return "primary";
+  if (value === "insufficient_evidence") return "warning";
+  if (value === "failed" || value === "interrupted") return "danger";
+  return "neutral";
+}
+
 export const STATUS_LABELS = {
   active: "生效中",
   published_pending_activation: "待生效",
@@ -69,6 +97,7 @@ export const STATUS_LABELS = {
   published: "曾发布",
   rejected: "已拒绝",
   stale: "已过期",
+  ...ANALYSIS_STATUS_LABELS,
 };
 
 export function statusLabel(value) {
@@ -77,14 +106,24 @@ export function statusLabel(value) {
 }
 
 export function statusTone(value) {
-  if (value === "ok" || value === "active") return "success";
-  if (value === "unavailable" || value === "recovery_required" || value === "rejected") return "danger";
+  if (value === "ok" || value === "active" || value === "candidate") return "success";
+  if (value === "queued" || value === "running") return "primary";
+  if (
+    value === "unavailable" ||
+    value === "recovery_required" ||
+    value === "rejected" ||
+    value === "failed" ||
+    value === "interrupted"
+  ) {
+    return "danger";
+  }
   if (
     value === "degraded" ||
     value === "not_configured" ||
     value === "pending_review" ||
     value === "approved_pending_publication" ||
-    value === "published_pending_activation"
+    value === "published_pending_activation" ||
+    value === "insufficient_evidence"
   ) {
     return "warning";
   }

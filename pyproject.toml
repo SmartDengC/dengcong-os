@@ -15,6 +15,7 @@ dependencies = [
     "langgraph>=1.2.25",
     "starlette>=1.10,<2",
     "uvicorn>=0.55,<1",
+    "pymold",
 ]
 [project.scripts]
 dengcong-mcp = "app.mcp_server:main"
@@ -34,3 +35,6 @@ include = ["app*"]
 ]
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.uv.sources]
+pymold = { path = "/Users/dengc4r/c4r_code/learning/pymold/dist/pymold-0.1.0-py3-none-any.whl" }

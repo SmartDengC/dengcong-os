@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import ConclusionContent from "@/components/ConclusionContent.vue";
+import SpeakButton from "@/components/SpeakButton.vue";
 import {
   clearIdempotentRequestId,
   getIdempotentRequestId,
@@ -144,6 +145,33 @@ const totalEvidenceCount = computed(() =>
   sourceEntries.value.reduce((acc, entry) => acc + entry.items.length, 0),
 );
 
+const cleanForSpeech = (text) =>
+  String(text || "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+
+const fullSpeakText = computed(() => {
+  const parts = [];
+  if (inputs.value.question) {
+    parts.push(`原始问题：${cleanForSpeech(inputs.value.question)}`);
+  }
+  if (judgment.value?.conclusion) {
+    parts.push(`结论：${cleanForSpeech(judgment.value.conclusion)}`);
+  }
+  for (const section of judgmentPoints.value) {
+    if (section.items.length) {
+      parts.push(`${section.label}：${section.items.map(cleanForSpeech).join("；")}`);
+    }
+  }
+  return parts.join("\n\n");
+});
+
+const sectionSpeakText = (section) =>
+  (section?.items || []).map(cleanForSpeech).filter(Boolean).join("\n\n");
+
 const feedbackStatusPill = computed(() => {
   if (feedbackState.submitting) {
     return { text: "提交中", tone: "primary" };
@@ -285,6 +313,14 @@ const evidenceItemHeading = (item) => {
       </div>
 
       <div v-if="runId" class="flex items-center gap-1.5 shrink-0">
+        <SpeakButton
+          v-if="fullSpeakText"
+          :text="fullSpeakText"
+          label="全文"
+          :source-key="`run:${runId}:full`"
+          show-text
+          button-text="朗读全文"
+        />
         <span class="mold-code-cell mold-tabular" :title="runId" data-testid="detail-run-id">
           {{ shortId(runId, 12) }}
         </span>
@@ -379,6 +415,11 @@ const evidenceItemHeading = (item) => {
               >
                 {{ inputs.include_knowledge ? "含知识库检索" : "未检索知识库" }}
               </span>
+              <SpeakButton
+                :text="cleanForSpeech(inputs.question)"
+                label="原始问题"
+                :source-key="`run:${runId}:question`"
+              />
             </div>
           </div>
           <p class="dc-question-text">{{ inputs.question }}</p>
@@ -400,9 +441,16 @@ const evidenceItemHeading = (item) => {
         <div v-if="judgment?.conclusion" class="dc-block is-highlight" data-testid="detail-conclusion">
           <div class="dc-block-head">
             <span class="dc-block-title">结论</span>
-            <span class="text-12px text-[var(--mold-text-muted)]">
-              {{ modeLabel(detail.mode) }}
-            </span>
+            <div class="flex items-center gap-1.5">
+              <span class="text-12px text-[var(--mold-text-muted)]">
+                {{ modeLabel(detail.mode) }}
+              </span>
+              <SpeakButton
+                :text="cleanForSpeech(judgment.conclusion)"
+                label="结论"
+                :source-key="`run:${runId}:conclusion`"
+              />
+            </div>
           </div>
           <ConclusionContent :text="judgment.conclusion" />
         </div>
@@ -417,9 +465,16 @@ const evidenceItemHeading = (item) => {
               :data-testid="`detail-section-${section.key}`"
             >
               <template #title>
-                <div class="flex items-center gap-2">
-                  <span class="font-600 text-13.5px text-[var(--mold-text)]">{{ section.label }}</span>
-                  <span class="dc-count-badge mold-tabular">{{ section.items.length }}</span>
+                <div class="flex items-center justify-between gap-2 w-full pr-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="font-600 text-13.5px text-[var(--mold-text)]">{{ section.label }}</span>
+                    <span class="dc-count-badge mold-tabular">{{ section.items.length }}</span>
+                  </div>
+                  <SpeakButton
+                    :text="sectionSpeakText(section)"
+                    :label="section.label"
+                    :source-key="`run:${runId}:${section.key}`"
+                  />
                 </div>
               </template>
               <ul class="dc-point-list">
