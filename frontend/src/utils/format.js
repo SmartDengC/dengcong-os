@@ -79,6 +79,113 @@ export function analysisStatusTone(value) {
   return "neutral";
 }
 
+export const COGNITION_SOURCE_MODE_LABELS = {
+  managed: "受管模式",
+  legacy: "旧版 Skill",
+};
+
+export function cognitionSourceModeLabel(value) {
+  if (!value) return "—";
+  return COGNITION_SOURCE_MODE_LABELS[value] || value;
+}
+
+export const COGNITION_OPERATION_LABELS = {
+  bootstrap: "初始化",
+  publish: "发布",
+  rollback: "回滚",
+};
+
+export function cognitionOperationLabel(value) {
+  if (!value) return "—";
+  return COGNITION_OPERATION_LABELS[value] || value;
+}
+
+export const COGNITION_SECTION_STATUS_LABELS = {
+  legacy_unreviewed: "旧版未审核",
+};
+
+export function cognitionSectionStatusLabel(value) {
+  if (!value) return "—";
+  return COGNITION_SECTION_STATUS_LABELS[value] || STATUS_LABELS[value] || value;
+}
+
+export const PROPOSAL_STATUS_OPTIONS = [
+  { value: "pending_review", label: "待审核" },
+  { value: "approved_pending_publication", label: "待发布" },
+  { value: "published", label: "曾发布" },
+  { value: "rejected", label: "已拒绝" },
+  { value: "stale", label: "已过期" },
+];
+
+export function effectiveStatusLabel(record) {
+  if (!record || record.status !== "published") return "否";
+  if (record.effective_status === "active") return "是";
+  if (record.effective_status === "inactive") return "否";
+  return "待核验";
+}
+
+export function effectiveStatusTone(record) {
+  if (!record || record.status !== "published") return "neutral";
+  if (record.effective_status === "active") return "success";
+  if (record.effective_status === "inactive") return "neutral";
+  return "warning";
+}
+
+export function reviewActionLabel(action) {
+  if (action === "approve") return "批准";
+  if (action === "reject") return "拒绝";
+  return "基线失效";
+}
+
+export function reviewActionTone(action) {
+  if (action === "approve") return "success";
+  if (action === "reject") return "danger";
+  return "warning";
+}
+
+export const GOVERNANCE_CONFIRM_LABELS = {
+  publish: "确认发布",
+  activate: "确认生效",
+  withdraw: "确认撤销",
+  recover: "确认恢复",
+};
+
+export const GOVERNANCE_RECEIPT_MESSAGES = {
+  cancelled: "未完成的操作已取消。",
+  published_pending_activation: "已发布，尚未生效。请单独确认生效。",
+  activated: "正式认知已切换。",
+  withdrawn: "已撤销待生效版本。",
+};
+
+export const MEMORY_KIND_LABELS = {
+  decision: "历史决策",
+  experience: "经历",
+  feedback: "反馈",
+};
+
+export const MEMORY_KIND_OPTIONS = Object.entries(MEMORY_KIND_LABELS).map(
+  ([value, label]) => ({ value, label }),
+);
+
+export function memoryKindLabel(kind) {
+  if (!kind) return "—";
+  return MEMORY_KIND_LABELS[kind] || kind;
+}
+
+export function memoryKindTone(kind) {
+  if (kind === "decision") return "primary";
+  if (kind === "feedback") return "warning";
+  return "neutral";
+}
+
+export function formatEvalRate(rate) {
+  if (!rate) return "未评估";
+  if (rate.value !== null && rate.value !== undefined) {
+    return `${(100 * rate.value).toFixed(1)}%（${rate.numerator}/${rate.denominator}）`;
+  }
+  return `未评估（${rate.numerator}/${rate.denominator}）`;
+}
+
 export const STATUS_LABELS = {
   active: "生效中",
   published_pending_activation: "待生效",

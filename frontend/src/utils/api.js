@@ -218,3 +218,144 @@ export async function startFeedbackAnalysis(
     signal,
   });
 }
+
+export async function getCognitionCurrent({ signal } = {}) {
+  return apiRequest("/cognition/current", { signal });
+}
+
+export async function listCognitionVersions({ limit = 20, signal } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+  });
+  return apiRequest(`/cognition/versions?${params.toString()}`, { signal });
+}
+
+export async function getCognitionVersionDetail(versionId, { signal } = {}) {
+  return apiRequest(`/cognition/versions/${encodeURIComponent(versionId)}`, { signal });
+}
+
+export async function searchCognition({ query, limit = 5, signal } = {}) {
+  const params = new URLSearchParams({
+    query: String(query || "").trim(),
+    limit: String(limit),
+  });
+  return apiRequest(`/cognition/search?${params.toString()}`, { signal });
+}
+
+export async function listProposals({ status = "", limit = 20, signal } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+  });
+  const trimmedStatus = typeof status === "string" ? status.trim() : "";
+  if (trimmedStatus) params.set("status", trimmedStatus);
+  return apiRequest(`/cognition/proposals?${params.toString()}`, { signal });
+}
+
+export async function getProposalDetail(proposalId, { signal } = {}) {
+  return apiRequest(`/cognition/proposals/${encodeURIComponent(proposalId)}`, { signal });
+}
+
+export async function verifyGovernance({ token, action, target, digest }, { signal } = {}) {
+  const body = { token, action };
+  if (action !== "review") {
+    body.target = target;
+    body.digest = digest;
+  }
+  return apiRequest("/auth/governance/verify", { body, signal });
+}
+
+export async function reviewProposal(
+  proposalId,
+  { request_id, decision, reason, digest, baseline_version_id },
+  { signal } = {},
+) {
+  return apiRequest(`/cognition/proposals/${encodeURIComponent(proposalId)}/review`, {
+    body: { request_id, decision, reason, digest, baseline_version_id },
+    signal,
+  });
+}
+
+export async function getPublicationPlanPage(proposalId, { offset = 0, digest = "", signal } = {}) {
+  const params = new URLSearchParams();
+  if (offset > 0) {
+    params.set("offset", String(offset));
+    if (digest) params.set("digest", digest);
+  }
+  const qs = params.toString();
+  const suffix = qs ? `?${qs}` : "";
+  return apiRequest(`/cognition/proposals/${encodeURIComponent(proposalId)}/publication-plan${suffix}`, {
+    signal,
+  });
+}
+
+export async function getPublicationsStatus({ signal } = {}) {
+  return apiRequest("/cognition/publications", { signal });
+}
+
+export async function getVersionTransitionPlan(versionId, action, { signal } = {}) {
+  const path = action === "activate" ? "activation-plan" : "withdrawal-plan";
+  return apiRequest(`/cognition/versions/${encodeURIComponent(versionId)}/${path}`, { signal });
+}
+
+export async function getRecoveryPlan(operationId, { signal } = {}) {
+  return apiRequest(`/cognition/publications/${encodeURIComponent(operationId)}/recovery-plan`, {
+    signal,
+  });
+}
+
+export async function executeGovernanceAction(
+  action,
+  id,
+  { request_id, reason, digest, confirmation_text, confirmation_token },
+  { signal } = {},
+) {
+  const path =
+    action === "publish"
+      ? `/cognition/proposals/${encodeURIComponent(id)}/publish`
+      : action === "recover"
+        ? `/cognition/publications/${encodeURIComponent(id)}/recover`
+        : `/cognition/versions/${encodeURIComponent(id)}/${action}`;
+  return apiRequest(path, {
+    body: { request_id, reason, digest, confirmation_text, confirmation_token },
+    signal,
+  });
+}
+
+export async function searchMemory({ query, kind = "", limit = 10, signal } = {}) {
+  const params = new URLSearchParams({
+    query: String(query || "").trim(),
+    limit: String(limit),
+  });
+  const trimmedKind = typeof kind === "string" ? kind.trim() : "";
+  if (trimmedKind) params.set("kind", trimmedKind);
+  return apiRequest(`/memory?${params.toString()}`, { signal });
+}
+
+export async function searchKnowledge({ query, top_k = 5, signal } = {}) {
+  return apiRequest("/knowledge/search", {
+    body: {
+      query: String(query || "").trim(),
+      top_k: Number(top_k),
+    },
+    signal,
+  });
+}
+
+export async function listEvaluationRuns({ limit = 20, signal } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+  });
+  return apiRequest(`/evaluation/runs?${params.toString()}`, { signal });
+}
+
+export async function getEvaluationReport(runId, { signal } = {}) {
+  return apiRequest(`/evaluation/runs/${encodeURIComponent(runId)}/report`, { signal });
+}
+
+export async function compareEvaluationRuns(runA, runB, { signal } = {}) {
+  const params = new URLSearchParams({
+    a: String(runA || ""),
+    b: String(runB || ""),
+  });
+  return apiRequest(`/evaluation/compare?${params.toString()}`, { signal });
+}

@@ -26,15 +26,30 @@ const pymoldState = {
   instance: null,
   questionsInstance: null,
   feedbackInstance: null,
+  cognitionInstance: null,
+  evolutionInstance: null,
+  memoryInstance: null,
+  knowledgeInstance: null,
+  evaluationInstance: null,
   modulePromise: null,
   cssPromise: null,
   mountPromise: null,
   questionsMountPromise: null,
   feedbackMountPromise: null,
+  cognitionMountPromise: null,
+  evolutionMountPromise: null,
+  memoryMountPromise: null,
+  knowledgeMountPromise: null,
+  evaluationMountPromise: null,
   failed: false,
   active: false,
   questionsActive: false,
   feedbackActive: false,
+  cognitionActive: false,
+  evolutionActive: false,
+  memoryActive: false,
+  knowledgeActive: false,
+  evaluationActive: false,
   preloadScheduled: false,
 };
 onExpired(resetSession);
@@ -42,36 +57,33 @@ function resetPymold() {
   pymoldState.active = false;
   pymoldState.questionsActive = false;
   pymoldState.feedbackActive = false;
-  if (pymoldState.instance) {
-    try { pymoldState.instance.reset(); } catch (_) { /* ignore */ }
-    try { pymoldState.instance.unmount(); } catch (_) { /* ignore */ }
-    pymoldState.instance = null;
-  }
-  if (pymoldState.questionsInstance) {
-    try { pymoldState.questionsInstance.reset(); } catch (_) { /* ignore */ }
-    try { pymoldState.questionsInstance.unmount(); } catch (_) { /* ignore */ }
-    pymoldState.questionsInstance = null;
-  }
-  if (pymoldState.feedbackInstance) {
-    try { pymoldState.feedbackInstance.reset(); } catch (_) { /* ignore */ }
-    try { pymoldState.feedbackInstance.unmount(); } catch (_) { /* ignore */ }
-    pymoldState.feedbackInstance = null;
+  pymoldState.cognitionActive = false;
+  pymoldState.evolutionActive = false;
+  pymoldState.memoryActive = false;
+  pymoldState.knowledgeActive = false;
+  pymoldState.evaluationActive = false;
+  for (const key of ["instance", "questionsInstance", "feedbackInstance", "cognitionInstance",
+                     "evolutionInstance", "memoryInstance", "knowledgeInstance", "evaluationInstance"]) {
+    if (pymoldState[key]) {
+      try { pymoldState[key].reset(); } catch (_) { /* ignore */ }
+      try { pymoldState[key].unmount(); } catch (_) { /* ignore */ }
+      pymoldState[key] = null;
+    }
   }
   pymoldState.mountPromise = null;
   pymoldState.questionsMountPromise = null;
   pymoldState.feedbackMountPromise = null;
-  const mount = byId("pymold-history-mount");
-  if (mount) clear(mount);
-  const loading = byId("pymold-history-loading");
-  if (loading) loading.hidden = false;
-  const qMount = byId("pymold-questions-mount");
-  if (qMount) clear(qMount);
-  const qLoading = byId("pymold-questions-loading");
-  if (qLoading) qLoading.hidden = false;
-  const fMount = byId("pymold-feedback-mount");
-  if (fMount) clear(fMount);
-  const fLoading = byId("pymold-feedback-loading");
-  if (fLoading) fLoading.hidden = false;
+  pymoldState.cognitionMountPromise = null;
+  pymoldState.evolutionMountPromise = null;
+  pymoldState.memoryMountPromise = null;
+  pymoldState.knowledgeMountPromise = null;
+  pymoldState.evaluationMountPromise = null;
+  for (const name of ["history", "questions", "feedback", "cognition", "evolution", "memory", "knowledge", "evaluation"]) {
+    const mount = byId(`pymold-${name}-mount`);
+    if (mount) clear(mount);
+    const loading = byId(`pymold-${name}-loading`);
+    if (loading) loading.hidden = false;
+  }
 }
 function ensurePymoldCss() {
   if (pymoldState.cssPromise) return pymoldState.cssPromise;
@@ -256,6 +268,235 @@ function ensurePymoldFeedback(initialFeedbackId = "") {
   });
   return pymoldState.feedbackMountPromise;
 }
+function setCognitionLayoutMode(isPymold) {
+  const main = document.querySelector("main");
+  const content = document.querySelector(".content");
+  if (main) main.classList.toggle("is-cognition-pymold", isPymold);
+  if (content) content.classList.toggle("is-cognition-pymold", isPymold);
+  const wrap = byId("cognition-pymold-wrap");
+  const legacy = byId("cognition-legacy-wrap");
+  if (wrap) wrap.hidden = !isPymold;
+  if (legacy) legacy.hidden = isPymold;
+}
+function ensurePymoldCognition(initialVersionId = "") {
+  if (pymoldState.cognitionInstance) {
+    pymoldState.cognitionInstance.setCsrfToken(getCsrf());
+    pymoldState.cognitionInstance.setActive(true);
+    if (initialVersionId) {
+      pymoldState.cognitionInstance.selectVersion(initialVersionId);
+    } else {
+      pymoldState.cognitionInstance.refresh();
+    }
+    const loading = byId("pymold-cognition-loading");
+    if (loading) loading.hidden = true;
+    return Promise.resolve(pymoldState.cognitionInstance);
+  }
+  if (pymoldState.cognitionMountPromise) return pymoldState.cognitionMountPromise;
+  const mount = byId("pymold-cognition-mount");
+  const loading = byId("pymold-cognition-loading");
+  if (loading) loading.hidden = false;
+  const currentSession = sessionGuard();
+  pymoldState.cognitionMountPromise = loadPymoldModule().then((mod) => {
+    if (!currentSession()) return null;
+    if (typeof mod?.mountCognition !== "function") {
+      throw new Error("新版个人认知模块缺少挂载入口。");
+    }
+    clear(mount);
+    const instance = mod.mountCognition(mount, {
+      csrfToken: getCsrf(),
+      initialVersionId: initialVersionId || "",
+      onUnauthorized: (msg) => resetSession(msg || "会话已失效，请重新登录。"),
+      onNavigateEvolution: (proposalId) => navigate("evolution", proposalId),
+    });
+    if (!pymoldState.cognitionActive) {
+      instance.leave();
+      instance.setActive(false);
+    }
+    pymoldState.cognitionInstance = instance;
+    if (loading) loading.hidden = true;
+    return instance;
+  }).finally(() => {
+    pymoldState.cognitionMountPromise = null;
+  });
+  return pymoldState.cognitionMountPromise;
+}
+function setEvolutionLayoutMode(isPymold) {
+  const main = document.querySelector("main");
+  const content = document.querySelector(".content");
+  if (main) main.classList.toggle("is-evolution-pymold", isPymold);
+  if (content) content.classList.toggle("is-evolution-pymold", isPymold);
+  const wrap = byId("evolution-pymold-wrap");
+  const legacy = byId("evolution-legacy-wrap");
+  if (wrap) wrap.hidden = !isPymold;
+  if (legacy) legacy.hidden = isPymold;
+}
+function ensurePymoldEvolution(initialProposalId = "") {
+  if (pymoldState.evolutionInstance) {
+    pymoldState.evolutionInstance.setCsrfToken(getCsrf());
+    pymoldState.evolutionInstance.setActive(true);
+    if (initialProposalId) {
+      pymoldState.evolutionInstance.selectProposal(initialProposalId);
+    } else {
+      pymoldState.evolutionInstance.refresh();
+    }
+    const loading = byId("pymold-evolution-loading");
+    if (loading) loading.hidden = true;
+    return Promise.resolve(pymoldState.evolutionInstance);
+  }
+  if (pymoldState.evolutionMountPromise) return pymoldState.evolutionMountPromise;
+  const mount = byId("pymold-evolution-mount");
+  const loading = byId("pymold-evolution-loading");
+  if (loading) loading.hidden = false;
+  const currentSession = sessionGuard();
+  pymoldState.evolutionMountPromise = loadPymoldModule().then((mod) => {
+    if (!currentSession()) return null;
+    if (typeof mod?.mountEvolution !== "function") {
+      throw new Error("新版认知进化模块缺少挂载入口。");
+    }
+    clear(mount);
+    const instance = mod.mountEvolution(mount, {
+      csrfToken: getCsrf(),
+      initialProposalId: initialProposalId || "",
+      onUnauthorized: (msg) => resetSession(msg || "会话已失效，请重新登录。"),
+    });
+    if (!pymoldState.evolutionActive) {
+      instance.leave();
+      instance.setActive(false);
+    }
+    pymoldState.evolutionInstance = instance;
+    if (loading) loading.hidden = true;
+    return instance;
+  }).finally(() => {
+    pymoldState.evolutionMountPromise = null;
+  });
+  return pymoldState.evolutionMountPromise;
+}
+function setPymoldSimpleLayout(name, isPymold) {
+  const main = document.querySelector("main");
+  const content = document.querySelector(".content");
+  if (main) main.classList.toggle(`is-${name}-pymold`, isPymold);
+  if (content) content.classList.toggle(`is-${name}-pymold`, isPymold);
+  const wrap = byId(`${name}-pymold-wrap`);
+  const legacy = byId(`${name}-legacy-wrap`);
+  if (wrap) wrap.hidden = !isPymold;
+  if (legacy) legacy.hidden = isPymold;
+}
+function ensurePymoldMemory() {
+  if (pymoldState.memoryInstance) {
+    pymoldState.memoryInstance.setCsrfToken(getCsrf());
+    pymoldState.memoryInstance.setActive(true);
+    const loading = byId("pymold-memory-loading");
+    if (loading) loading.hidden = true;
+    return Promise.resolve(pymoldState.memoryInstance);
+  }
+  if (pymoldState.memoryMountPromise) return pymoldState.memoryMountPromise;
+  const mount = byId("pymold-memory-mount");
+  const loading = byId("pymold-memory-loading");
+  if (loading) loading.hidden = false;
+  const currentSession = sessionGuard();
+  pymoldState.memoryMountPromise = loadPymoldModule().then((mod) => {
+    if (!currentSession()) return null;
+    if (typeof mod?.mountMemory !== "function") {
+      throw new Error("新版长期记忆模块缺少挂载入口。");
+    }
+    clear(mount);
+    const instance = mod.mountMemory(mount, {
+      csrfToken: getCsrf(),
+      onUnauthorized: (msg) => resetSession(msg || "会话已失效，请重新登录。"),
+      onNavigateHistory: (runId) => navigate("history", runId),
+    });
+    if (!pymoldState.memoryActive) {
+      instance.leave();
+      instance.setActive(false);
+    }
+    pymoldState.memoryInstance = instance;
+    if (loading) loading.hidden = true;
+    return instance;
+  }).finally(() => {
+    pymoldState.memoryMountPromise = null;
+  });
+  return pymoldState.memoryMountPromise;
+}
+function ensurePymoldKnowledge() {
+  if (pymoldState.knowledgeInstance) {
+    pymoldState.knowledgeInstance.setCsrfToken(getCsrf());
+    pymoldState.knowledgeInstance.setActive(true);
+    const loading = byId("pymold-knowledge-loading");
+    if (loading) loading.hidden = true;
+    return Promise.resolve(pymoldState.knowledgeInstance);
+  }
+  if (pymoldState.knowledgeMountPromise) return pymoldState.knowledgeMountPromise;
+  const mount = byId("pymold-knowledge-mount");
+  const loading = byId("pymold-knowledge-loading");
+  if (loading) loading.hidden = false;
+  const currentSession = sessionGuard();
+  pymoldState.knowledgeMountPromise = loadPymoldModule().then((mod) => {
+    if (!currentSession()) return null;
+    if (typeof mod?.mountKnowledge !== "function") {
+      throw new Error("新版知识检索模块缺少挂载入口。");
+    }
+    clear(mount);
+    const instance = mod.mountKnowledge(mount, {
+      csrfToken: getCsrf(),
+      onUnauthorized: (msg) => resetSession(msg || "会话已失效，请重新登录。"),
+    });
+    if (!pymoldState.knowledgeActive) {
+      instance.leave();
+      instance.setActive(false);
+    }
+    pymoldState.knowledgeInstance = instance;
+    if (loading) loading.hidden = true;
+    return instance;
+  }).finally(() => {
+    pymoldState.knowledgeMountPromise = null;
+  });
+  return pymoldState.knowledgeMountPromise;
+}
+function ensurePymoldEvaluation() {
+  if (pymoldState.evaluationInstance) {
+    pymoldState.evaluationInstance.setCsrfToken(getCsrf());
+    pymoldState.evaluationInstance.setActive(true);
+    pymoldState.evaluationInstance.refresh();
+    const loading = byId("pymold-evaluation-loading");
+    if (loading) loading.hidden = true;
+    return Promise.resolve(pymoldState.evaluationInstance);
+  }
+  if (pymoldState.evaluationMountPromise) return pymoldState.evaluationMountPromise;
+  const mount = byId("pymold-evaluation-mount");
+  const loading = byId("pymold-evaluation-loading");
+  if (loading) loading.hidden = false;
+  const currentSession = sessionGuard();
+  pymoldState.evaluationMountPromise = loadPymoldModule().then((mod) => {
+    if (!currentSession()) return null;
+    if (typeof mod?.mountEvaluation !== "function") {
+      throw new Error("新版认知评估模块缺少挂载入口。");
+    }
+    clear(mount);
+    const instance = mod.mountEvaluation(mount, {
+      csrfToken: getCsrf(),
+      onUnauthorized: (msg) => resetSession(msg || "会话已失效，请重新登录。"),
+    });
+    if (!pymoldState.evaluationActive) {
+      instance.leave();
+      instance.setActive(false);
+    }
+    pymoldState.evaluationInstance = instance;
+    if (loading) loading.hidden = true;
+    return instance;
+  }).finally(() => {
+    pymoldState.evaluationMountPromise = null;
+  });
+  return pymoldState.evaluationMountPromise;
+}
+function clearExtraPymoldLayouts(except = "") {
+  for (const name of ["memory", "knowledge", "evaluation"]) {
+    if (name !== except) setPymoldSimpleLayout(name, false);
+  }
+}
+function setStickyFooter(enabled) {
+  const main = document.querySelector("main");
+  if (main) main.classList.toggle("is-sticky-footer", Boolean(enabled));
+}
 function resetSession(note = "") {
   readAloud.reset({clearCache: true});
   questions.reset();
@@ -268,6 +509,10 @@ function resetSession(note = "") {
   setHistoryLayoutMode(false);
   setQuestionsLayoutMode(false);
   setFeedbackLayoutMode(false);
+  setCognitionLayoutMode(false);
+  setEvolutionLayoutMode(false);
+  clearExtraPymoldLayouts();
+  setStickyFooter(false);
   byId("dev-sync-panel").hidden = true;
   status("dev-sync-status", "");
   for (const id of ["recent-runs", "history-list", "proposal-list", "version-list", "evaluation-list",
@@ -488,6 +733,49 @@ function showLegacyFeedback(id) {
   });
   if (id) governance.feedbackDetail(id);
 }
+function showLegacyCognition() {
+  setCognitionLayoutMode(false);
+  pymoldState.cognitionActive = false;
+  pymoldState.cognitionInstance?.leave();
+  pymoldState.cognitionInstance?.setActive(false);
+  const current = latest("cognition");
+  cognition().catch((error) => {
+    if (current()) message(byId("cognition-version"), error.message, true);
+  });
+}
+function showLegacyEvolution(id) {
+  setEvolutionLayoutMode(false);
+  pymoldState.evolutionActive = false;
+  pymoldState.evolutionInstance?.leave();
+  pymoldState.evolutionInstance?.setActive(false);
+  const current = latest("evolution");
+  proposals().catch((error) => {
+    if (current()) message(byId("proposal-list"), error.message, true);
+  });
+  if (id) governance.loadProposal(id);
+}
+function showLegacyMemory() {
+  setPymoldSimpleLayout("memory", false);
+  pymoldState.memoryActive = false;
+  pymoldState.memoryInstance?.leave();
+  pymoldState.memoryInstance?.setActive(false);
+}
+function showLegacyKnowledge() {
+  setPymoldSimpleLayout("knowledge", false);
+  pymoldState.knowledgeActive = false;
+  pymoldState.knowledgeInstance?.leave();
+  pymoldState.knowledgeInstance?.setActive(false);
+}
+function showLegacyEvaluation() {
+  setPymoldSimpleLayout("evaluation", false);
+  pymoldState.evaluationActive = false;
+  pymoldState.evaluationInstance?.leave();
+  pymoldState.evaluationInstance?.setActive(false);
+  const current = latest("evaluation");
+  evaluations().catch((error) => {
+    if (current()) message(byId("evaluation-list"), error.message, true);
+  });
+}
 function navigate(name, id, {legacy = false} = {}) {
   if (!byId("view-" + name)) return;
   readAloud.reset();
@@ -500,6 +788,24 @@ function navigate(name, id, {legacy = false} = {}) {
     pymoldState.feedbackInstance?.setActive(false);
     pymoldState.feedbackActive = false;
   }
+  if (pymoldState.cognitionActive && name !== "cognition") {
+    pymoldState.cognitionInstance?.leave();
+    pymoldState.cognitionInstance?.setActive(false);
+    pymoldState.cognitionActive = false;
+  }
+  if (pymoldState.evolutionActive && name !== "evolution") {
+    pymoldState.evolutionInstance?.leave();
+    pymoldState.evolutionInstance?.setActive(false);
+    pymoldState.evolutionActive = false;
+  }
+  for (const extra of ["memory", "knowledge", "evaluation"]) {
+    if (pymoldState[extra + "Active"] && name !== extra) {
+      pymoldState[extra + "Instance"]?.leave();
+      pymoldState[extra + "Instance"]?.setActive(false);
+      pymoldState[extra + "Active"] = false;
+    }
+  }
+  clearExtraPymoldLayouts(name);
   governance.leave();
   leavePage();
   const current = latest("navigation");
@@ -512,10 +818,13 @@ function navigate(name, id, {legacy = false} = {}) {
   setText("crumb", active ? active.textContent.trim() : "");
   setMenu(false);
   window.scrollTo(0, 0);
+  setStickyFooter(name === "overview" || name === "decision");
   if (name === "history") {
     pymoldState.questionsActive = false;
     setQuestionsLayoutMode(false);
     setFeedbackLayoutMode(false);
+    setCognitionLayoutMode(false);
+    setEvolutionLayoutMode(false);
     if (legacy || pymoldState.failed) {
       showLegacyHistory(id);
       return;
@@ -534,6 +843,8 @@ function navigate(name, id, {legacy = false} = {}) {
     pymoldState.instance?.setActive(false);
     setHistoryLayoutMode(false);
     setFeedbackLayoutMode(false);
+    setCognitionLayoutMode(false);
+    setEvolutionLayoutMode(false);
     replaceLocation("/?view=questions");
     if (legacy || pymoldState.failed) {
       showLegacyQuestions();
@@ -552,6 +863,8 @@ function navigate(name, id, {legacy = false} = {}) {
     pymoldState.instance?.setActive(false);
     setHistoryLayoutMode(false);
     setQuestionsLayoutMode(false);
+    setCognitionLayoutMode(false);
+    setEvolutionLayoutMode(false);
     replaceLocation(id ? "/?view=feedback&id=" + encodeURIComponent(id) : "/?view=feedback");
     if (legacy || pymoldState.failed) {
       showLegacyFeedback(id);
@@ -564,29 +877,101 @@ function navigate(name, id, {legacy = false} = {}) {
     });
     return;
   }
+  if (name === "cognition") {
+    pymoldState.active = false;
+    pymoldState.questionsActive = false;
+    pymoldState.instance?.setActive(false);
+    setHistoryLayoutMode(false);
+    setQuestionsLayoutMode(false);
+    setFeedbackLayoutMode(false);
+    setEvolutionLayoutMode(false);
+    replaceLocation(id ? "/?view=cognition&id=" + encodeURIComponent(id) : "/?view=cognition");
+    if (legacy || pymoldState.failed) {
+      showLegacyCognition();
+      return;
+    }
+    pymoldState.cognitionActive = true;
+    setCognitionLayoutMode(true);
+    ensurePymoldCognition(id || "").catch(() => {
+      if (current() && pymoldState.cognitionActive) showLegacyCognition();
+    });
+    return;
+  }
+  if (name === "evolution") {
+    pymoldState.active = false;
+    pymoldState.questionsActive = false;
+    pymoldState.instance?.setActive(false);
+    setHistoryLayoutMode(false);
+    setQuestionsLayoutMode(false);
+    setFeedbackLayoutMode(false);
+    setCognitionLayoutMode(false);
+    replaceLocation(id ? "/?view=evolution&id=" + encodeURIComponent(id) : "/?view=evolution");
+    if (legacy || pymoldState.failed) {
+      showLegacyEvolution(id);
+      return;
+    }
+    pymoldState.evolutionActive = true;
+    setEvolutionLayoutMode(true);
+    ensurePymoldEvolution(id || "").catch(() => {
+      if (current() && pymoldState.evolutionActive) showLegacyEvolution(id);
+    });
+    return;
+  }
+  if (name === "memory" || name === "knowledge" || name === "evaluation") {
+    pymoldState.active = false;
+    pymoldState.questionsActive = false;
+    pymoldState.instance?.setActive(false);
+    setHistoryLayoutMode(false);
+    setQuestionsLayoutMode(false);
+    setFeedbackLayoutMode(false);
+    setCognitionLayoutMode(false);
+    setEvolutionLayoutMode(false);
+    replaceLocation("/?view=" + encodeURIComponent(name));
+    const fallback = name === "memory" ? showLegacyMemory : name === "knowledge" ? showLegacyKnowledge : showLegacyEvaluation;
+    const ensure = name === "memory" ? ensurePymoldMemory : name === "knowledge" ? ensurePymoldKnowledge : ensurePymoldEvaluation;
+    if (legacy || pymoldState.failed) {
+      fallback();
+      return;
+    }
+    pymoldState[name + "Active"] = true;
+    setPymoldSimpleLayout(name, true);
+    ensure().catch(() => {
+      if (current() && pymoldState[name + "Active"]) fallback();
+    });
+    return;
+  }
   pymoldState.active = false;
   pymoldState.questionsActive = false;
   pymoldState.feedbackActive = false;
+  pymoldState.cognitionActive = false;
+  pymoldState.evolutionActive = false;
+  pymoldState.memoryActive = false;
+  pymoldState.knowledgeActive = false;
+  pymoldState.evaluationActive = false;
   pymoldState.instance?.setActive(false);
   setHistoryLayoutMode(false);
   setQuestionsLayoutMode(false);
   setFeedbackLayoutMode(false);
+  setCognitionLayoutMode(false);
+  setEvolutionLayoutMode(false);
+  clearExtraPymoldLayouts();
   replaceLocation(name === "overview" ? "/" : "/?view=" + encodeURIComponent(name));
   if (loaders[name]) loaders[name]().catch((error) => {
     if (current()) message(byId(errors[name]), error.message, true);
   });
-  if (id && name === "evolution") governance.loadProposal(id);
 }
 byId("history-open-legacy")?.addEventListener("click", () => {
   navigate("history", pymoldState.instance?.getSelectedRunId() || undefined, {legacy: true});
 });
-byId("feedback-open-legacy")?.addEventListener("click", () => {
-  navigate("feedback", undefined, {legacy: true});
-});
-byId("feedback-open-pymold")?.addEventListener("click", () => {
-  pymoldState.failed = false;
-  navigate("feedback", undefined, {legacy: false});
-});
+for (const name of ["feedback", "cognition", "evolution", "memory", "knowledge", "evaluation"]) {
+  byId(`${name}-open-legacy`)?.addEventListener("click", () => {
+    navigate(name, undefined, {legacy: true});
+  });
+  byId(`${name}-open-pymold`)?.addEventListener("click", () => {
+    pymoldState.failed = false;
+    navigate(name, undefined, {legacy: false});
+  });
+}
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => navigate(button.dataset.view));
 byId("menu").addEventListener("click", () => setMenu(byId("menu").getAttribute("aria-expanded") !== "true"));
 byId("nav-overlay").addEventListener("click", () => setMenu(false));

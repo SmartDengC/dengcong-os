@@ -383,7 +383,7 @@ export function createDecisions(navigate, readAloud = null) {
     status("decision-status", "");
     status("decision-save-status", "");
     byId("cancel-decision").hidden = true;
-    byId("decision-options").open = false;
+    byId("decision-options").open = true;
     byId("decision-result-panel").hidden = true;
     for (const id of ["decision-result", "decision-result-actions", "decision-feedback", "history-feedback"]) clear(byId(id));
     byId("history-next").hidden = true;

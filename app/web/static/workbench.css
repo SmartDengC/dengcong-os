@@ -382,19 +382,34 @@ main { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; }
 /* Embedded PyMold Vue 3 Views (seamless inside unified shell) */
 main.is-history-pymold,
 main.is-questions-pymold,
-main.is-feedback-pymold {
+main.is-feedback-pymold,
+main.is-cognition-pymold,
+main.is-evolution-pymold,
+main.is-memory-pymold,
+main.is-knowledge-pymold,
+main.is-evaluation-pymold {
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
 }
 main.is-history-pymold > .footer,
 main.is-questions-pymold > .footer,
-main.is-feedback-pymold > .footer {
+main.is-feedback-pymold > .footer,
+main.is-cognition-pymold > .footer,
+main.is-evolution-pymold > .footer,
+main.is-memory-pymold > .footer,
+main.is-knowledge-pymold > .footer,
+main.is-evaluation-pymold > .footer {
   display: none;
 }
 .content.is-history-pymold,
 .content.is-questions-pymold,
-.content.is-feedback-pymold {
+.content.is-feedback-pymold,
+.content.is-cognition-pymold,
+.content.is-evolution-pymold,
+.content.is-memory-pymold,
+.content.is-knowledge-pymold,
+.content.is-evaluation-pymold {
   max-width: none;
   padding: 16px clamp(16px, 2.2vw, 24px);
   display: flex;
@@ -404,7 +419,12 @@ main.is-feedback-pymold > .footer {
 }
 .content.is-history-pymold > #view-history,
 .content.is-questions-pymold > #view-questions,
-.content.is-feedback-pymold > #view-feedback {
+.content.is-feedback-pymold > #view-feedback,
+.content.is-cognition-pymold > #view-cognition,
+.content.is-evolution-pymold > #view-evolution,
+.content.is-memory-pymold > #view-memory,
+.content.is-knowledge-pymold > #view-knowledge,
+.content.is-evaluation-pymold > #view-evaluation {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -413,7 +433,12 @@ main.is-feedback-pymold > .footer {
 }
 .pymold-history-wrap,
 .pymold-questions-wrap,
-.pymold-feedback-wrap {
+.pymold-feedback-wrap,
+.pymold-cognition-wrap,
+.pymold-evolution-wrap,
+.pymold-memory-wrap,
+.pymold-knowledge-wrap,
+.pymold-evaluation-wrap {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -455,7 +480,12 @@ main.is-feedback-pymold > .footer {
 }
 .pymold-history-mount,
 .pymold-questions-mount,
-.pymold-feedback-mount {
+.pymold-feedback-mount,
+.pymold-cognition-mount,
+.pymold-evolution-mount,
+.pymold-memory-mount,
+.pymold-knowledge-mount,
+.pymold-evaluation-mount {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -469,7 +499,12 @@ main.is-feedback-pymold > .footer {
 }
 @media (max-width: 1080px) {
   main.is-history-pymold,
-  main.is-feedback-pymold {
+  main.is-feedback-pymold,
+  main.is-cognition-pymold,
+  main.is-evolution-pymold,
+  main.is-memory-pymold,
+  main.is-knowledge-pymold,
+  main.is-evaluation-pymold {
     height: auto;
     min-height: 100vh;
     overflow: visible;
@@ -481,7 +516,27 @@ main.is-feedback-pymold > .footer {
   .content.is-feedback-pymold,
   .content.is-feedback-pymold > #view-feedback,
   .pymold-feedback-wrap,
-  .pymold-feedback-mount {
+  .pymold-feedback-mount,
+  .content.is-cognition-pymold,
+  .content.is-cognition-pymold > #view-cognition,
+  .pymold-cognition-wrap,
+  .pymold-cognition-mount,
+  .content.is-evolution-pymold,
+  .content.is-evolution-pymold > #view-evolution,
+  .pymold-evolution-wrap,
+  .pymold-evolution-mount,
+  .content.is-memory-pymold,
+  .content.is-memory-pymold > #view-memory,
+  .pymold-memory-wrap,
+  .pymold-memory-mount,
+  .content.is-knowledge-pymold,
+  .content.is-knowledge-pymold > #view-knowledge,
+  .pymold-knowledge-wrap,
+  .pymold-knowledge-mount,
+  .content.is-evaluation-pymold,
+  .content.is-evaluation-pymold > #view-evaluation,
+  .pymold-evaluation-wrap,
+  .pymold-evaluation-mount {
     overflow: visible;
   }
 }
@@ -905,6 +960,18 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--primary); }
   font-size: .75rem;
   border-top: 1px solid var(--line);
   margin-top: 16px;
+}
+main.is-sticky-footer {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+main.is-sticky-footer > .footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 9;
+  margin-top: 0;
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+  background: var(--bg);
 }
 .footer span { margin: 0 6px; }
 .overlay { display: none; }

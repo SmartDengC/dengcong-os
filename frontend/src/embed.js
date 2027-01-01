@@ -8,8 +8,13 @@ import "virtual:uno.css";
 import "./styles/tokens.css";
 import "./styles/global.css";
 
+import CognitionView from "./views/CognitionView.vue";
 import DecisionHistoryView from "./views/DecisionHistoryView.vue";
+import EvaluationView from "./views/EvaluationView.vue";
+import EvolutionView from "./views/EvolutionView.vue";
 import FeedbackView from "./views/FeedbackView.vue";
+import KnowledgeView from "./views/KnowledgeView.vue";
+import MemoryView from "./views/MemoryView.vue";
 import QuestionRecordsView from "./views/QuestionRecordsView.vue";
 import { clearAuthState, setCsrfToken, setUnauthorizedHandler } from "./utils/api";
 
@@ -198,6 +203,300 @@ export function mountFeedback(
     },
     selectFeedback(id) {
       viewRef.value?.selectFeedback(id || "");
+    },
+    refresh() {
+      return viewRef.value?.refresh();
+    },
+    leave() {
+      viewRef.value?.leave();
+    },
+    reset() {
+      clearAuthState();
+      viewRef.value?.reset();
+    },
+    unmount() {
+      viewRef.value?.leave();
+      app.unmount();
+    },
+  };
+}
+
+export function mountCognition(
+  container,
+  {
+    csrfToken = null,
+    initialVersionId = "",
+    onUnauthorized = null,
+    onNavigateEvolution = null,
+  } = {},
+) {
+  setCsrfToken(csrfToken);
+  setUnauthorizedHandler(onUnauthorized);
+
+  const viewRef = ref(null);
+
+  const Root = {
+    name: "EmbeddedCognition",
+    setup() {
+      return () =>
+        h("div", { class: "pymold-embed-root" }, [
+          h(CognitionView, {
+            ref: viewRef,
+            initialVersionId: initialVersionId || "",
+            onNavigateEvolution: (proposalId) => {
+              if (typeof onNavigateEvolution === "function") {
+                onNavigateEvolution(proposalId);
+              }
+            },
+          }),
+        ]);
+    },
+  };
+
+  const app = createApp(Root);
+  app.use(ElementPlus, { locale: zhCn });
+  for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+    app.component(key, component);
+  }
+  app.mount(container);
+
+  return {
+    setCsrfToken(token) {
+      setCsrfToken(token);
+    },
+    setActive(active) {
+      viewRef.value?.setActive(active);
+    },
+    selectVersion(versionId) {
+      viewRef.value?.selectVersion(versionId || "");
+    },
+    refresh() {
+      return viewRef.value?.refresh();
+    },
+    leave() {
+      viewRef.value?.leave();
+    },
+    reset() {
+      clearAuthState();
+      viewRef.value?.reset();
+    },
+    unmount() {
+      viewRef.value?.leave();
+      app.unmount();
+    },
+  };
+}
+
+export function mountEvolution(
+  container,
+  {
+    csrfToken = null,
+    initialProposalId = "",
+    onUnauthorized = null,
+  } = {},
+) {
+  setCsrfToken(csrfToken);
+  setUnauthorizedHandler(onUnauthorized);
+
+  const viewRef = ref(null);
+
+  const Root = {
+    name: "EmbeddedEvolution",
+    setup() {
+      return () =>
+        h("div", { class: "pymold-embed-root" }, [
+          h(EvolutionView, {
+            ref: viewRef,
+            initialProposalId: initialProposalId || "",
+          }),
+        ]);
+    },
+  };
+
+  const app = createApp(Root);
+  app.use(ElementPlus, { locale: zhCn });
+  for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+    app.component(key, component);
+  }
+  app.mount(container);
+
+  return {
+    setCsrfToken(token) {
+      setCsrfToken(token);
+    },
+    setActive(active) {
+      viewRef.value?.setActive(active);
+    },
+    selectProposal(proposalId) {
+      viewRef.value?.selectProposal(proposalId || "");
+    },
+    openRecovery() {
+      return viewRef.value?.openRecovery();
+    },
+    refresh() {
+      return viewRef.value?.refresh();
+    },
+    leave() {
+      viewRef.value?.leave();
+    },
+    reset() {
+      clearAuthState();
+      viewRef.value?.reset();
+    },
+    unmount() {
+      viewRef.value?.leave();
+      app.unmount();
+    },
+  };
+}
+
+export function mountMemory(
+  container,
+  {
+    csrfToken = null,
+    onUnauthorized = null,
+    onNavigateHistory = null,
+  } = {},
+) {
+  setCsrfToken(csrfToken);
+  setUnauthorizedHandler(onUnauthorized);
+
+  const viewRef = ref(null);
+
+  const Root = {
+    name: "EmbeddedMemory",
+    setup() {
+      return () =>
+        h("div", { class: "pymold-embed-root" }, [
+          h(MemoryView, {
+            ref: viewRef,
+            onNavigateHistory: (runId) => {
+              if (typeof onNavigateHistory === "function") {
+                onNavigateHistory(runId);
+              }
+            },
+          }),
+        ]);
+    },
+  };
+
+  const app = createApp(Root);
+  app.use(ElementPlus, { locale: zhCn });
+  for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+    app.component(key, component);
+  }
+  app.mount(container);
+
+  return {
+    setCsrfToken(token) {
+      setCsrfToken(token);
+    },
+    setActive(active) {
+      viewRef.value?.setActive(active);
+    },
+    leave() {
+      viewRef.value?.leave();
+    },
+    reset() {
+      clearAuthState();
+      viewRef.value?.reset();
+    },
+    unmount() {
+      viewRef.value?.leave();
+      app.unmount();
+    },
+  };
+}
+
+export function mountKnowledge(
+  container,
+  {
+    csrfToken = null,
+    onUnauthorized = null,
+  } = {},
+) {
+  setCsrfToken(csrfToken);
+  setUnauthorizedHandler(onUnauthorized);
+
+  const viewRef = ref(null);
+
+  const Root = {
+    name: "EmbeddedKnowledge",
+    setup() {
+      return () =>
+        h("div", { class: "pymold-embed-root" }, [
+          h(KnowledgeView, {
+            ref: viewRef,
+          }),
+        ]);
+    },
+  };
+
+  const app = createApp(Root);
+  app.use(ElementPlus, { locale: zhCn });
+  for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+    app.component(key, component);
+  }
+  app.mount(container);
+
+  return {
+    setCsrfToken(token) {
+      setCsrfToken(token);
+    },
+    setActive(active) {
+      viewRef.value?.setActive(active);
+    },
+    leave() {
+      viewRef.value?.leave();
+    },
+    reset() {
+      clearAuthState();
+      viewRef.value?.reset();
+    },
+    unmount() {
+      viewRef.value?.leave();
+      app.unmount();
+    },
+  };
+}
+
+export function mountEvaluation(
+  container,
+  {
+    csrfToken = null,
+    onUnauthorized = null,
+  } = {},
+) {
+  setCsrfToken(csrfToken);
+  setUnauthorizedHandler(onUnauthorized);
+
+  const viewRef = ref(null);
+
+  const Root = {
+    name: "EmbeddedEvaluation",
+    setup() {
+      return () =>
+        h("div", { class: "pymold-embed-root" }, [
+          h(EvaluationView, {
+            ref: viewRef,
+          }),
+        ]);
+    },
+  };
+
+  const app = createApp(Root);
+  app.use(ElementPlus, { locale: zhCn });
+  for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+    app.component(key, component);
+  }
+  app.mount(container);
+
+  return {
+    setCsrfToken(token) {
+      setCsrfToken(token);
+    },
+    setActive(active) {
+      viewRef.value?.setActive(active);
     },
     refresh() {
       return viewRef.value?.refresh();
