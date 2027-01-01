@@ -7,6 +7,9 @@ from sqlalchemy import inspect, select, func
 from app.application import services as default_services
 from app.cognition.publication import cognition_mode
 from app.evaluation.models import Run
+from app.knowledge.local import LocalKnowledgeProvider
+from app.knowledge.provider import KnowledgeUnavailable
+from app.knowledge.snapshot import KnowledgeStore, legacy_configured, legacy_forced
 from app.web.operations import SCHEMA_REVISION, WebOperation
 
 
@@ -67,12 +70,24 @@ def status(services=default_services) -> dict:
         except Exception:
             checks["model"] = {"status": "unavailable"}
     checks["knowledge"] = {"status": "not_configured"}
-    if any(os.getenv(name) for name in ("SUPERMEW_RETRIEVE_URL", "SUPERMEW_TOKEN", "SUPERMEW_KNOWLEDGE_BASE_ID")):
-        try:
-            services.knowledge_factory()
-            checks["knowledge"] = {"status": "not_tested"}
-        except Exception:
-            checks["knowledge"] = {"status": "unavailable"}
+    try:
+        store = KnowledgeStore()
+        if (not legacy_forced() and store.active()) or legacy_configured() or legacy_forced():
+            provider = services.knowledge_factory()
+            if isinstance(provider, LocalKnowledgeProvider):
+                snapshots = provider.snapshots
+                ready = [snapshot for source_id, snapshot in snapshots.items() if provider.store.usable(snapshot, source_id)]
+                first = next(iter(snapshots.values()))
+                checks["knowledge"] = {
+                    "status": "ok" if len(ready) == len(snapshots) else "degraded" if ready else "unavailable",
+                    "provider": "multiple" if len(snapshots) > 1 else first.config.kind,
+                    "revision": first.revision if len(snapshots) == 1 else None,
+                    "sources": len(snapshots), "documents": sum(snapshot.documents for snapshot in ready),
+                }
+            else:
+                checks["knowledge"] = {"status": "not_tested", "provider": "supermew"}
+    except (KnowledgeUnavailable, ValueError, OSError):
+        checks["knowledge"] = {"status": "unavailable"}
 
     required = ["database", "core_schema", "web_schema", "evaluation_schema", "cognition"]
     if version and version["source_mode"] == "managed":

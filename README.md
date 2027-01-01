@@ -1,6 +1,6 @@
 # DengCong OS
 
-DengCong OS 是运行在本地的个人认知与决策 MCP 服务。客户端可以读取独立 Skill 仓库中的认知资料、查询 PostgreSQL 中的长期记忆，并按需连接 SuperMew 知识库和模型服务来辅助或模拟决策。个人认知资料由独立的 Skill 仓库和 Git 管理。
+DengCong OS 是运行在本地的个人认知与决策 MCP 服务。客户端可以读取独立 Skill 仓库中的认知资料、查询 PostgreSQL 中的长期记忆，并按需检索本地或 GitHub 文档并连接模型服务来辅助或模拟决策。个人认知资料由独立的 Skill 仓库和 Git 管理。
 
 决策可以按用户要求保存，保存后可关联反馈并生成认知更新候选。本人可通过本地 CLI 或已启用治理的受管 Web 工作台审核候选，批准后进入待发布状态。发布只生成一个待生效版本。本人可选做评估，再单独授权生效或撤销。已有受管实例需先停写、备份完整 Git 仓库与数据库并执行发布账本第 2 版迁移。V0.6 支持私有 Git 版本、完整发布差异、人工发布与恢复、历史回滚和脱敏导出。默认继续读取 legacy Skill。迁移、受管配置、CLI 和 MCP 验收见 [V0.6 发布与运维](docs/v0.6-认知版本管理与发布.md)。
 
@@ -35,7 +35,7 @@ cp -n .env.example .env
 chmod 600 .env
 ```
 
-在本地编辑 `.env`。将 `DENGCONG_SKILL_PATH` 设为实际的 `SKILL.md` 绝对路径。使用记忆或候选工具时，还需设置 `DENGCONG_DATABASE_URL` 并初始化对应的表。SuperMew 和模型服务的配置见下方的功能文档。请将凭据保存在本地 `.env` 中。
+在本地编辑 `.env`。将 `DENGCONG_SKILL_PATH` 设为实际的 `SKILL.md` 绝对路径。使用记忆或候选工具时，还需设置 `DENGCONG_DATABASE_URL` 并初始化对应的表。文档知识源和模型服务的配置见下方的功能文档。请将凭据保存在本地 `.env` 中。
 
 ### 初始化长期记忆
 
@@ -88,7 +88,7 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 | `search_memory` | 按文字查询长期记忆，包括经历、已确认的历史决策和待审核反馈。 |
 | `search_decisions` | 按文字查询已确认的历史决策，供回顾当时的选择。 |
 | `record_feedback` | 用户明确同意后写入待审核反馈，可关联已保存的决策运行。需启用 `DENGCONG_ENABLE_FEEDBACK=1`，传入进化相关的可选参数时还需启用 `DENGCONG_ENABLE_EVOLUTION=1`。 |
-| `search_knowledge` | 从已配置的 SuperMew 知识库检索相关文档片段，作为参考证据。 |
+| `search_knowledge` | 从已启用的知识源检索相关文档片段，作为参考证据。 |
 | `assist_decision` | 汇总相关证据，分析备选方案、风险与不确定性，给出辅助决策建议。 |
 | `simulate_decision` | 根据可用证据模拟用户可能作出的选择，并说明理由与不确定性。 |
 | `propose_cognition_update` | 分析指定反馈。证据支持变更时，生成或复用一条待审核候选。需启用进化写入和模型调用。 |
@@ -109,6 +109,7 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 
 - [性能与质量回放](docs/性能与质量回放.md)介绍离线基准、证据质量对照与可选的耗时和 Token 统计。
 
+- [文档知识库](docs/文档知识库.md)介绍服务器目录、GitHub 同步与本地检索。
 - [V0.3 SuperMew 知识库](docs/v0.3-SuperMew知识库适配.md)介绍检索接口、认证配置和联调。
 - [V0.4 双模式决策](docs/v0.4-双模式决策引擎.md)介绍模型配置、证据来源和调用示例。
 - [V0.5 认知进化](docs/v0.5-认知进化引擎.md)介绍数据库初始化、反馈关联和候选审批。

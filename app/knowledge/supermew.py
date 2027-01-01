@@ -8,11 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.knowledge.provider import KnowledgeChunk
-
-
-class KnowledgeUnavailable(RuntimeError):
-    """Retrieval failed; not equivalent to an empty knowledge base."""
+from app.knowledge.provider import KnowledgeChunk, KnowledgeUnavailable as KnowledgeUnavailable
 
 
 class _Document(BaseModel):
@@ -33,6 +29,8 @@ class _Result(BaseModel):
 
 
 class SuperMewProvider:
+    provider = "supermew"
+
     def __init__(self, endpoint: str, token: str, knowledge_base_id: str,
                  *, transport: httpx.AsyncBaseTransport | None = None, allow_http: bool = False):
         url = urlsplit(endpoint)

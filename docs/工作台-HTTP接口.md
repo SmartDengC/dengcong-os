@@ -30,7 +30,14 @@
 | POST | /api/v1/questions/{id}/delete | 请求体为空对象。删除提问正文，返回 deleted。 |
 | POST | /api/v1/feedback | title、feedback、occurred_on、run_id、request_id、confirmed。返回待审核记录。 |
 | GET | /api/v1/memory | query、kind 可选、limit 上限 20。kind 接受 decision、experience、feedback。 |
-| POST | /api/v1/knowledge/search | query、top_k 默认 5，上限 10。匹配为空返回 200，依赖故障返回 503。 |
+| POST | /api/v1/knowledge/search | query、top_k 默认 5，上限 10。返回 provider 和 matches，文件检索另有 revision 与 relaxed。匹配为空返回 200，依赖故障返回 503。 |
+| GET | /api/v1/knowledge/source | 查看已保存的来源列表、各来源启用的快照和最近一次失败原因。 |
+| POST | /api/v1/knowledge/source | 保存设置。本地源使用 kind=local 和 directory，GitHub 源使用 kind=github、url、branch 和 subdirectory。 |
+| POST | /api/v1/knowledge/source/sync | 兼容原有的默认来源同步入口。 |
+| POST | /api/v1/knowledge/source/add | 保存新来源并返回 saved_source_id。 |
+| POST | /api/v1/knowledge/source/{source_id} | 更新指定知识源的设置。 |
+| POST | /api/v1/knowledge/source/{source_id}/sync | 同步指定来源，成功后更新该来源快照。并发同步返回 409。 |
+| POST | /api/v1/knowledge/source/{source_id}/remove | 移除指定来源及其检索快照。 |
 | GET | /api/v1/cognition/current | 当前模式、哈希、提交与版本。 |
 | GET | /api/v1/cognition/search | query、limit 上限 20。 |
 | GET | /api/v1/cognition/versions | limit 上限 50，最新版本在前。 |

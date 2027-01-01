@@ -10,8 +10,7 @@ from app.cognition.service import PublicationError, RecoveryRequired, SkillSnaps
 from app.context import retrieval
 from app.context.models import ContextRequest, ContextResult, ContextWarning, EvidenceResult, Source, VersionInfo, VersionResult
 from app.context.policy import COGNITION_READ, ClientPolicy
-from app.knowledge.provider import KnowledgeProvider
-from app.knowledge.supermew import KnowledgeUnavailable
+from app.knowledge.provider import KnowledgeProvider, KnowledgeUnavailable
 from app.memory.service import MemoryStore
 from app.ops.performance import measure, timed
 
@@ -91,7 +90,8 @@ class ContextService:
                         items = await _read(self._memory, terms, request.limit, full)
                     else:
                         query = " ".join(request.keywords) if request.keywords else request.task
-                        chunks = await self.knowledge_factory().search(query, request.limit)
+                        provider = await _read(self.knowledge_factory)
+                        chunks = await provider.search(query, request.limit)
                         items = retrieval.knowledge(chunks, terms, request.limit, full)
             return EvidenceResult(status="ok" if items else "empty", items=items)
         except (KnowledgeUnavailable, OSError, SQLAlchemyError, TimeoutError, ValueError):

@@ -16,7 +16,7 @@ const modelConfig = createModelConfig(refreshHealth);
 const {history, renderHistoryList} = decisions;
 const {feedbackList, proposals} = governance;
 const checkNames = {database: "数据库", core_schema: "核心数据表", publication_schema: "发布账本",
-  evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "SuperMew"};
+  evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "知识库"};
 const capabilityNames = {
   web: "Web 工作台", model_context: "模型上下文", feedback: "反馈写入",
   evolution: "认知进化", publication: "认知发布", skill_export: "Skill 导出",

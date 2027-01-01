@@ -21,6 +21,7 @@ from app.agent.config import (
     validate_timeout,
 )
 from app.cognition.service import SkillSnapshot, search_sections
+from app.knowledge.local import LocalKnowledgeProvider
 from app.knowledge.provider import KnowledgeProvider
 from app.memory.service import MemoryStore
 from app.ops import performance
@@ -122,8 +123,19 @@ def memory(request: Request, *, store: MemoryStore) -> SourceResult:
 async def knowledge(request: Request, *, provider_factory: Callable[[], KnowledgeProvider]) -> SourceResult:
     if not request.include_knowledge:
         return SourceResult(status='skipped')
-    chunks = await provider_factory().search(request.question, 5)
-    return _result([_item(f'K{i+1}', 'knowledge', c.text, c.model_dump(exclude={'text'})) for i,c in enumerate(chunks)])
+    provider = await asyncio.to_thread(provider_factory)
+    if isinstance(provider, LocalKnowledgeProvider):
+        result = await provider.search_details(request.question, 5, keywords=tuple(request.keywords))
+        items = [_item(f"K{i}", "knowledge", chunk.text, chunk.model_dump(exclude={"text"}, exclude_none=True))
+                 for i, chunk in enumerate(result.matches, 1)]
+        return SourceResult(status="ok" if items else "empty", items=items, version={
+            "provider": result.provider, "revision": result.revision, "relaxed": result.relaxed,
+            "unavailable_sources": result.unavailable_sources,
+        })
+    chunks = await provider.search(request.question, 5)
+    return _result([_item(f"K{i}", "knowledge", chunk.text, chunk.model_dump(
+        exclude={"text", "heading", "line_start", "line_end", "source_url"},
+    )) for i, chunk in enumerate(chunks, 1)])
 
 
 async def web_search(request: Request, model: Model) -> SourceResult:

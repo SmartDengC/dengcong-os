@@ -245,6 +245,13 @@ def save_decision(store: EvolutionStore, request: Request, result: dict, *, sess
             provenance = _metadata(item.source, SOURCE_FIELDS[name] + (
                 MANAGED_VERSION_FIELDS if name == "cognition" and item.source.get("source_mode") == "managed" else ()
             ))
+            if name == "knowledge":
+                provenance.update(_metadata(item.source, tuple(
+                    key for key in ("heading", "line_start", "line_end") if key in item.source
+                )))
+                url = _snapshot_web_url(item.source.get("source_url"))
+                if url and url.startswith("https://github.com/"):
+                    provenance["source_url"] = url
             if name == "web_search":
                 url = _snapshot_web_url(item.source.get("url"))
                 if url is not None:
@@ -260,6 +267,8 @@ def save_decision(store: EvolutionStore, request: Request, result: dict, *, sess
                 "truncated": item.truncated or excerpt != item.text,
             })
         version = _metadata(source.version, VERSION_FIELDS) if source.version else None
+        if version is not None and name == "knowledge" and source.version.get("provider") in {"github", "local", "multiple"}:
+            version.update(_metadata(source.version, ("provider", "revision", "relaxed", "unavailable_sources")))
         if version is not None and source.version.get("source_mode") == "managed":
             version.update(_metadata(source.version, MANAGED_VERSION_FIELDS))
         sources[name] = {"status": source.status, "version": version, "items": items}

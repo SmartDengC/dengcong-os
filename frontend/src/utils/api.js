@@ -359,3 +359,20 @@ export async function compareEvaluationRuns(runA, runB, { signal } = {}) {
   });
   return apiRequest(`/evaluation/compare?${params.toString()}`, { signal });
 }
+
+export function getKnowledgeSource(signal) {
+  return apiRequest("/knowledge/source", { signal });
+}
+
+export function saveKnowledgeSource(sourceId, body, signal) {
+  const target = sourceId ? encodeURIComponent(sourceId) : "add";
+  return apiRequest(`/knowledge/source/${target}`, { body, signal });
+}
+
+export function syncKnowledgeSource(sourceId, body, signal) {
+  return apiRequest(`/knowledge/source/${encodeURIComponent(sourceId)}/sync`, { body, signal });
+}
+
+export function removeKnowledgeSource(sourceId, signal) {
+  return apiRequest(`/knowledge/source/${encodeURIComponent(sourceId)}/remove`, { body: {}, signal });
+}

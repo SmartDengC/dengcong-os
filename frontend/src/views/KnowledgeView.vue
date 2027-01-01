@@ -1,8 +1,11 @@
 <script setup>
-import { nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import { ElMessage } from "element-plus";
 import MoldTable from "@/components/MoldTable.vue";
+import MarkdownContent from "@/components/MarkdownContent.vue";
+import KnowledgeSourceSettings from "@/components/KnowledgeSourceSettings.vue";
 import { searchKnowledge } from "@/utils/api";
+import { safeExternalUrl } from "@/utils/format";
 
 const TOP_K_OPTIONS = [3, 5, 8, 10];
 
@@ -11,11 +14,41 @@ const query = ref("");
 const topK = ref(5);
 
 const rows = ref([]);
-const provider = ref("supermew");
+const provider = ref("");
+const unavailableSources = ref(0);
+const relaxed = ref(false);
+const sourceActive = ref(true);
+const providerNames = { local: "服务器目录", github: "GitHub", multiple: "多个知识源", supermew: "SuperMew" };
 const loading = ref(false);
 const error = ref("");
 const hasSearched = ref(false);
 const selectedChunk = ref(null);
+
+const displayText = computed(
+  () => selectedChunk.value?.context_text || selectedChunk.value?.text || "",
+);
+
+const displayLineEnd = computed(
+  () => selectedChunk.value?.context_line_end || selectedChunk.value?.line_end,
+);
+
+const isExpanded = computed(
+  () =>
+    Boolean(
+      selectedChunk.value?.line_end &&
+        displayLineEnd.value &&
+        displayLineEnd.value > selectedChunk.value.line_end,
+    ),
+);
+
+const displaySourceUrl = computed(() => {
+  const url = selectedChunk.value?.context_source_url || selectedChunk.value?.source_url;
+  return url?.startsWith("https://github.com/") ? safeExternalUrl(url) : null;
+});
+
+const isMarkdownChunk = computed(() =>
+  Boolean(selectedChunk.value && !/\.txt$/i.test(selectedChunk.value.filename || "")),
+);
 
 let isActive = true;
 let viewRevision = 0;
@@ -24,7 +57,7 @@ let requestSeq = 0;
 
 const columns = [
   { key: "label", title: "来源文档", minWidth: 180, tooltip: false },
-  { key: "page_number", title: "页码", width: 68, tooltip: false },
+  { key: "page_number", title: "位置", width: 90, tooltip: false },
   { key: "score", title: "相关度", width: 80, tooltip: false },
 ];
 
@@ -86,7 +119,9 @@ const handleSearch = async () => {
     ) {
       return;
     }
-    provider.value = result?.provider || "supermew";
+    provider.value = result?.provider || "";
+    relaxed.value = result?.relaxed === true;
+    unavailableSources.value = result?.unavailable_sources || 0;
     const items = Array.isArray(result?.matches) ? result.matches : [];
     rows.value = items.map((item, idx) => ({
       ...item,
@@ -101,7 +136,7 @@ const handleSearch = async () => {
     if (err?.name === "AbortError" || seq !== requestSeq || rev !== viewRevision) return;
     rows.value = [];
     selectedChunk.value = null;
-    error.value = err?.message || "SuperMew 知识检索失败。";
+    error.value = err?.message || "知识检索失败。";
   } finally {
     if (seq === requestSeq) {
       loading.value = false;
@@ -111,9 +146,16 @@ const handleSearch = async () => {
 };
 
 const handleClear = () => {
-  abortPending();
   query.value = "";
+  clearResults();
+};
+
+const clearResults = () => {
+  abortPending();
   rows.value = [];
+  provider.value = "";
+  unavailableSources.value = 0;
+  relaxed.value = false;
   error.value = "";
   loading.value = false;
   hasSearched.value = false;
@@ -132,10 +174,12 @@ const setActive = (active) => {
     return;
   }
   isActive = true;
+  sourceActive.value = true;
 };
 
 const leave = () => {
   isActive = false;
+  sourceActive.value = false;
   viewRevision++;
   abortPending();
   loading.value = false;
@@ -160,7 +204,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mold-split-page" data-testid="knowledge-page">
-    <!-- Left Column: Explicit SuperMew Search + Chunk List -->
     <div class="mold-split-left">
       <section class="mold-card mold-filter-card" aria-label="知识库检索条件">
         <form
@@ -172,12 +215,12 @@ onBeforeUnmount(() => {
             v-model="query"
             type="textarea"
             :rows="2"
-            placeholder="输入问题或关键词（点击检索后发送给 SuperMew）"
+            placeholder="输入问题或关键词"
             maxlength="2000"
             data-testid="knowledge-query-input"
           />
           <div class="dc-kn-form-bar">
-            <span class="dc-kn-hint">每次查询均由你发起，并发送给已配置的 SuperMew。</span>
+            <KnowledgeSourceSettings :active="sourceActive" @synced="clearResults" />
             <div class="dc-kn-actions">
               <el-select
                 v-model="topK"
@@ -224,12 +267,14 @@ onBeforeUnmount(() => {
               {{ rows.length }} 条匹配
             </span>
           </div>
-          <span class="mold-pill is-primary">
+          <span v-if="relaxed" class="mold-hint-pill">扩展匹配</span>
+          <span v-if="provider" class="mold-pill is-primary">
             <span class="mold-pill-dot" />
-            {{ provider }}
+            {{ providerNames[provider] || provider }}
           </span>
         </div>
 
+        <p v-if="unavailableSources" role="status">有 {{ unavailableSources }} 个知识源暂不可读，当前展示其余来源。</p>
         <MoldTable
           ref="tableRef"
           :columns="columns"
@@ -247,17 +292,20 @@ onBeforeUnmount(() => {
           :empty-subtext="
             hasSearched
               ? '请调整查询语句或增大 Top K 后重试。'
-              : '输入问题或关键词并点击「检索」，不会在打开页面时自动发送请求。'
+              : '输入问题或关键词后点击「检索」。'
           "
           @row-click="handleRowSelect"
           @retry="handleSearch"
         >
           <template #cell-label="{ row }">
             <div class="dc-kn-row-label" :title="row.label">{{ row.label }}</div>
+            <small v-if="provider === 'multiple' && row.source_url?.startsWith('https://github.com/')">
+              {{ row.source_url.split("/").slice(3, 5).join("/") }}
+            </small>
           </template>
 
           <template #cell-page_number="{ row }">
-            <span class="mold-tabular dc-kn-row-meta">{{ row.page_number ?? "—" }}</span>
+            <span class="mold-tabular dc-kn-row-meta">{{ row.line_start ? `第 ${row.line_start} 行` : row.page_number ?? "—" }}</span>
           </template>
 
           <template #cell-score="{ row }">
@@ -292,10 +340,10 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <el-button
-            v-if="selectedChunk?.text"
+            v-if="displayText"
             size="small"
             plain
-            @click="copyText(selectedChunk.text, '片段文本')"
+            @click="copyText(displayText, '片段文本')"
           >
             <el-icon class="mr-1"><DocumentCopy /></el-icon>
             复制片段
@@ -306,13 +354,34 @@ onBeforeUnmount(() => {
           <div v-if="!selectedChunk" class="dc-kn-empty">
             <el-icon :size="30" class="dc-kn-empty-icon"><Search /></el-icon>
             <div class="dc-kn-empty-title">选择一条检索片段</div>
-            <div class="dc-kn-empty-sub">在左侧发起 SuperMew 检索并点击任意结果，查看完整正文与文档溯源信息。</div>
+            <div class="dc-kn-empty-sub">选择左侧的检索结果，查看正文与文档来源。</div>
           </div>
 
           <div v-else class="dc-kn-content">
             <h3 class="dc-kn-title">{{ selectedChunk.label }}</h3>
 
             <dl class="dc-kn-meta-list">
+              <div v-if="selectedChunk.heading" class="dc-kn-meta-row">
+                <dt>章节</dt>
+                <dd>{{ selectedChunk.heading }}</dd>
+              </div>
+              <div v-if="selectedChunk.line_start" class="dc-kn-meta-row">
+                <dt>行号</dt>
+                <dd class="mold-tabular">
+                  <span>{{ selectedChunk.line_start }}–{{ displayLineEnd }}</span>
+                  <span v-if="isExpanded" class="mold-hint-pill">
+                    {{
+                      selectedChunk.line_start === selectedChunk.line_end
+                        ? `命中第 ${selectedChunk.line_start} 行`
+                        : `命中第 ${selectedChunk.line_start}–${selectedChunk.line_end} 行`
+                    }}
+                  </span>
+                </dd>
+              </div>
+              <div v-if="displaySourceUrl" class="dc-kn-meta-row">
+                <dt>原文</dt>
+                <dd><a class="dc-kn-link" :href="displaySourceUrl" target="_blank" rel="noopener noreferrer">在 GitHub 查看</a></dd>
+              </div>
               <div class="dc-kn-meta-row">
                 <dt>来源 ID</dt>
                 <dd>
@@ -352,8 +421,14 @@ onBeforeUnmount(() => {
             </dl>
 
             <section class="dc-kn-body-section">
-              <h4 class="dc-kn-subtitle">片段正文</h4>
-              <div class="dc-kn-body">{{ selectedChunk.text }}</div>
+              <div class="dc-kn-body-head">
+                <h4 class="dc-kn-subtitle">片段正文</h4>
+                <span class="mold-hint-pill">{{ isMarkdownChunk ? "Markdown" : "纯文本" }}</span>
+              </div>
+              <div class="dc-kn-body" :class="{ 'is-markdown': isMarkdownChunk }" data-testid="knowledge-chunk-body">
+                <MarkdownContent v-if="isMarkdownChunk" :text="displayText" />
+                <template v-else>{{ displayText }}</template>
+              </div>
             </section>
           </div>
         </div>
@@ -399,11 +474,6 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-.dc-kn-hint {
-  font-size: 12px;
-  color: var(--mold-text-muted);
 }
 
 .dc-kn-actions {
@@ -610,16 +680,37 @@ onBeforeUnmount(() => {
   color: var(--mold-text);
 }
 
+.dc-kn-link {
+  color: var(--mold-primary);
+  text-decoration: none;
+}
+
+.dc-kn-link:hover {
+  color: var(--mold-primary-hover);
+  text-decoration: underline;
+}
+
+.dc-kn-body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .dc-kn-body {
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid var(--mold-border);
   border-radius: var(--mold-radius-md);
   background: var(--mold-surface-subtle);
   color: var(--mold-text);
   font-size: 13.5px;
-  line-height: 1.7;
+  line-height: 1.72;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.dc-kn-body.is-markdown {
+  white-space: normal;
 }
 
 @media (max-width: 1080px) {

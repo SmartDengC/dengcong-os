@@ -32,7 +32,9 @@ from app.evaluation.models import EvaluationError, check_text
 from app.evolution.models import ProposalStatus
 from app.evolution.service import _redact, require_evolution, safe_text
 from app.evolution.store import EvolutionError
-from app.knowledge.supermew import KnowledgeUnavailable
+from app.knowledge.config import SourceBusy, SourceConfig, SourceError
+from app.knowledge.provider import KnowledgeUnavailable
+from app.knowledge.snapshot import DEFAULT_SOURCE, KnowledgeStore
 from app.ops.health import status
 from app.time_format import format_timestamps
 from app.web.dev_sync import dev_sync_status, sync_prod_to_dev
@@ -214,7 +216,7 @@ def domain_error(error):
         return WebError(error.status_code, "not_found" if error.status_code == 404 else "method_not_allowed",
                         "该接口不可用。")
     if isinstance(error, KnowledgeUnavailable):
-        return WebError(503, "knowledge_unavailable", "SuperMew 当前不可用。", retryable=True)
+        return WebError(503, "knowledge_unavailable", "知识源当前不可用，请检查配置和同步状态。", retryable=True)
     if isinstance(error, InvalidModelAnswer):
         return WebError(503, "model_invalid_output", "模型结果未通过格式或证据校验。")
     if isinstance(error, ModelReadTimeout):
@@ -668,10 +670,55 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         check_text(data.query)
         security.knowledge_call()
         try:
-            result = await until_disconnect(request, asyncio.wait_for(services.search_knowledge(data.query, data.top_k), timeout=50))
+            result = await until_disconnect(
+                request,
+                asyncio.wait_for(services.search_knowledge(data.query, data.top_k, include_context=True), timeout=50),
+            )
         except (ValueError, KnowledgeUnavailable, TimeoutError):
-            raise WebError(503, "knowledge_unavailable", "SuperMew 当前不可用。", retryable=True) from None
+            raise domain_error(KnowledgeUnavailable()) from None
         return output(result)
+
+    async def get_knowledge_source(_request):
+        return output(await asyncio.to_thread(KnowledgeStore().status))
+
+    def knowledge_source_key(request):
+        key = request.path_params.get("source_id", DEFAULT_SOURCE)
+        if key != DEFAULT_SOURCE and not re.fullmatch(r"[a-f0-9]{32}", key):
+            raise invalid()
+        return key
+
+    async def save_knowledge_source(request, *, add=False):
+        data = await body(request, SourceConfig)
+        try:
+            return output(await asyncio.to_thread(KnowledgeStore().save, data, knowledge_source_key(request), add=add))
+        except SourceError as error:
+            raise WebError(400, "invalid_knowledge_source", str(error)) from None
+        except OSError:
+            raise WebError(503, "knowledge_source_unavailable", "知识配置无法保存，请检查存储权限。") from None
+
+    async def update_knowledge_source(request):
+        return await save_knowledge_source(request)
+
+    async def add_knowledge_source(request):
+        return await save_knowledge_source(request, add=True)
+
+    async def remove_knowledge_source(request):
+        await body(request, Body)
+        try:
+            return output(await asyncio.to_thread(KnowledgeStore().remove, knowledge_source_key(request)))
+        except SourceError as error:
+            raise WebError(404, "knowledge_source_not_found", str(error)) from None
+
+    async def sync_knowledge_source(request):
+        data = await body(request, SourceConfig)
+        try:
+            return output(await asyncio.to_thread(KnowledgeStore().sync, data, knowledge_source_key(request)))
+        except SourceBusy as error:
+            raise WebError(409, "knowledge_sync_busy", str(error), retryable=True) from None
+        except SourceError as error:
+            raise WebError(400, "knowledge_sync_failed", str(error), retryable=True) from None
+        except OSError:
+            raise WebError(503, "knowledge_source_unavailable", "知识源存储不可用，请检查存储权限。") from None
 
     async def memory(request):
         kind = parameter(request, "kind", max_length=20, required=False)
@@ -743,6 +790,13 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("POST", "/api/v1/questions/{id}/delete", remove_question),
         ("POST", "/api/v1/feedback", feedback),
         ("GET", "/api/v1/memory", memory), ("POST", "/api/v1/knowledge/search", knowledge),
+        ("GET", "/api/v1/knowledge/source", get_knowledge_source),
+        ("POST", "/api/v1/knowledge/source", update_knowledge_source),
+        ("POST", "/api/v1/knowledge/source/sync", sync_knowledge_source),
+        ("POST", "/api/v1/knowledge/source/add", add_knowledge_source),
+        ("POST", "/api/v1/knowledge/source/{source_id}", update_knowledge_source),
+        ("POST", "/api/v1/knowledge/source/{source_id}/sync", sync_knowledge_source),
+        ("POST", "/api/v1/knowledge/source/{source_id}/remove", remove_knowledge_source),
         ("GET", "/api/v1/cognition/current", current), ("GET", "/api/v1/cognition/search", cognition),
         ("GET", "/api/v1/cognition/versions", versions), ("GET", "/api/v1/cognition/versions/{id}", version),
         ("GET", "/api/v1/cognition/proposals", proposals), ("GET", "/api/v1/cognition/proposals/{id}", proposal),

@@ -23,8 +23,8 @@ from app.evolution.service import (
     checked_id, current_snapshot, record_evolution_feedback, require_evolution, save_decision,
 )
 from app.evolution.store import EvolutionError, EvolutionStore, _time
+from app.knowledge.local import LocalKnowledgeProvider, configured_provider
 from app.knowledge.provider import KnowledgeProvider
-from app.knowledge.supermew import SuperMewProvider
 from app.memory.service import MemoryStore, configured_engine
 
 
@@ -34,7 +34,7 @@ class Services:
     snapshot_loader: Callable[[], SkillSnapshot] = get_active_snapshot
     publication_factory: Callable[[], PublicationService] = configured_service
     model_factory: Callable[[], Model] = ChatModel.from_env
-    knowledge_factory: Callable[[], KnowledgeProvider] = SuperMewProvider.from_env
+    knowledge_factory: Callable[[], KnowledgeProvider] = configured_provider
     decider: Callable[[Request, Model], Awaitable[dict]] | None = None
     evaluation_factory: object = None
 
@@ -106,9 +106,24 @@ class Services:
         return MemoryStore(self.engine_factory()).add(kind="feedback", title=title, body=feedback, source=source,
                                                       occurred_on=date.fromisoformat(occurred_on))
 
-    async def search_knowledge(self, query: str, top_k: int = 5) -> dict:
-        chunks = await self.knowledge_factory().search(query, top_k)
-        return {"provider": "supermew", "matches": [chunk.model_dump() for chunk in chunks]}
+    async def search_knowledge(self, query: str, top_k: int = 5, *, include_context: bool = False) -> dict:
+        provider = await asyncio.to_thread(self.knowledge_factory)
+        if isinstance(provider, LocalKnowledgeProvider):
+            result = await provider.search_details(query, top_k, include_context=include_context)
+            return {
+                "provider": result.provider,
+                "matches": [
+                    {**chunk.model_dump(exclude_none=True), **result.context.get(chunk.chunk_id or "", {})}
+                    for chunk in result.matches
+                ],
+                "relaxed": result.relaxed,
+                "unavailable_sources": result.unavailable_sources,
+                "revision": result.revision,
+            }
+        chunks = await provider.search(query, top_k)
+        return {"provider": getattr(provider, "provider", "supermew"), "matches": [
+            chunk.model_dump(exclude={"heading", "line_start", "line_end", "source_url"}) for chunk in chunks
+        ]}
 
     async def predict(self, request: Request) -> dict:
         model = self.model_factory()
@@ -196,4 +211,4 @@ class Services:
 
 
 # Look up bound factory methods at call time so CLI and existing integrations can inject providers.
-services = Services(model_factory=lambda: ChatModel.from_env(), knowledge_factory=lambda: SuperMewProvider.from_env())
+services = Services(model_factory=lambda: ChatModel.from_env(), knowledge_factory=configured_provider)

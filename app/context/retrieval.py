@@ -75,6 +75,10 @@ def knowledge(chunks: list[KnowledgeChunk], terms: list[str], limit: int, full: 
         seen.add(identity)
         source = {key: getattr(chunk, key)[:250] for key in ("source_id", "document_version_id", "chunk_id")
                   if getattr(chunk, key)}
+        if chunk.line_start is not None:
+            source.update(chunk.model_dump(
+                include={"filename", "heading", "line_start", "line_end", "source_url"}, exclude_none=True,
+            ))
         items.append(evidence("knowledge", f"K{len(items) + 1}", chunk.text, source, terms, full))
         if len(items) == limit:
             break

@@ -12,7 +12,7 @@ from app.agent.service import (Request, SourceResult, Model, cognition, memory, 
 from app.cognition.publication import cognition_mode, get_active_snapshot
 from app.cognition.service import PublicationError, SkillSnapshot
 from app.knowledge.provider import KnowledgeProvider
-from app.knowledge.supermew import SuperMewProvider
+from app.knowledge.local import configured_provider
 from app.memory.service import MemoryStore, configured_engine
 from app.ops.performance import measure, timed
 
@@ -78,7 +78,7 @@ def build_graph(model: Model, *, cognition_fn, memory_fn, knowledge_fn,
 async def decide(request: Request, model: Model, *,
                  snapshot_loader: Callable[[], SkillSnapshot] = get_active_snapshot,
                  engine_factory: Callable[[], Engine] = configured_engine,
-                 knowledge_factory: Callable[[], KnowledgeProvider] = SuperMewProvider.from_env) -> dict:
+                 knowledge_factory: Callable[[], KnowledgeProvider] = configured_provider) -> dict:
     request.terms()  # Reject invalid keywords before accessing any source.
     pinned = None
     if cognition_mode() == "managed":
