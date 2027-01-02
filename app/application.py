@@ -1,6 +1,5 @@
 """Shared application services for the trusted STDIO adapter and local workbench."""
 import asyncio
-import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date
@@ -26,6 +25,7 @@ from app.evolution.store import EvolutionError, EvolutionStore, _time
 from app.knowledge.local import LocalKnowledgeProvider, configured_provider
 from app.knowledge.provider import KnowledgeProvider
 from app.memory.service import MemoryStore, configured_engine
+from app.runtime_settings import flag
 
 
 @dataclass(frozen=True)
@@ -91,7 +91,7 @@ class Services:
     def record_feedback(self, title: str, feedback: str, occurred_on: str, run_id: str | None = None,
                         feedback_type: str | None = None, request_id: str | None = None,
                         *, source: str = "mcp_client_unverified", session=None) -> dict:
-        if os.environ.get("DENGCONG_ENABLE_FEEDBACK") != "1":
+        if not flag("feedback"):
             raise ValueError("Feedback writes disabled; owner must enable them explicitly")
         if any(value is not None for value in (run_id, feedback_type, request_id)):
             require_evolution()
@@ -121,7 +121,7 @@ class Services:
                 "revision": result.revision,
             }
         chunks = await provider.search(query, top_k)
-        return {"provider": getattr(provider, "provider", "supermew"), "matches": [
+        return {"provider": getattr(provider, "provider", "local"), "matches": [
             chunk.model_dump(exclude={"heading", "line_start", "line_end", "source_url"}) for chunk in chunks
         ]}
 

@@ -1,6 +1,4 @@
 """Human scoring and an atomic bridge into the existing pending-feedback workflow."""
-import os
-
 from sqlalchemy import func, select
 
 from app.evaluation.dataset import _case, label_for
@@ -12,6 +10,7 @@ from app.evaluation.scoring import RUBRIC_VERSION, report
 from app.evaluation.store import EvaluationStore, reason_text, require_evaluation
 from app.evolution.service import EvolutionError, require_evolution
 from app.memory.service import MemoryStore
+from app.runtime_settings import flag
 
 GUIDANCE = {
     "retrieval_gap": "检查预期规则是否检索到，或是否被截断。",
@@ -95,7 +94,7 @@ def calibration_preview(store: EvaluationStore, run_id: str) -> dict:
 
 def submit_feedback(store: EvaluationStore, result_id: str, body: str, *, expected: str) -> dict:
     require_evaluation()
-    if os.getenv("DENGCONG_ENABLE_FEEDBACK") != "1":
+    if not flag("feedback"):
         raise EvaluationError("V0.5 feedback writes are disabled")
     try:
         require_evolution()

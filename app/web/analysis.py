@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
 from app.agent.service import ModelReadTimeout, model_read_timeout_seconds
+from app.runtime_settings import analysis_hourly_calls
 from app.cognition.repository import canonical, digest
 from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore, utc_now
@@ -259,7 +260,7 @@ class MeteredModel:
             raise AnalysisFailure("model_timeout", PROBLEMS["model_timeout"]) from None
 
 
-async def run_analysis(store, services, attempt, limit):
+async def run_analysis(store, services, attempt):
     attempt_id = attempt["attempt_id"]
     if not await asyncio.to_thread(store.start, attempt_id):
         return
@@ -267,7 +268,9 @@ async def run_analysis(store, services, attempt, limit):
     try:
         result = await services.propose_cognition_update(
             attempt["feedback_id"], reanalyze=attempt["reanalyze"], repair=True, trace=trace,
-            model_wrapper=lambda model: MeteredModel(model, lambda: store.charge(attempt_id, limit)),
+            model_wrapper=lambda model: MeteredModel(
+                model, lambda: store.charge(attempt_id, analysis_hourly_calls()),
+            ),
             save_candidate=lambda **data: store.save_candidate(attempt_id, trace, services, **data),
         )
     except AnalysisFailure as error:

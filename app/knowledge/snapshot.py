@@ -13,7 +13,10 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.knowledge.config import SourceBusy, SourceConfig, SourceError, github_proxy, github_token, local_root, repository, state_path
+from app.knowledge.config import (
+    SourceBusy, SourceConfig, SourceError, credentials_problem, drop_github_token, github_proxy, github_proxy_view,
+    local_root, public_github_access, repository, state_path, store_github_token,
+)
 from app.knowledge.documents import check_deadline, document_chunks, local_directory, local_files
 from app.knowledge.github import GitHubSource
 from app.knowledge.provider import KnowledgeChunk, KnowledgeUnavailable
@@ -57,6 +60,10 @@ class SourceState(BaseModel):
 
 def synced_at() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _repo_used(state: SourceState, repo: str) -> bool:
+    return any(entry.config.kind == "github" and repository(entry.config.url) == repo for entry in state.sources.values())
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -136,26 +143,36 @@ class KnowledgeStore:
                     pass
             except SourceBusy:
                 syncing = True
-        sources = [
-            {"id": key, **entry.model_dump(exclude={"config_revision"}),
-             "github_authenticated": entry.config.kind == "github" and bool(github_token(repository(entry.config.url)))}
-            for key, entry in state.sources.items()
-        ]
+        sources = []
+        for key, entry in state.sources.items():
+            item = {"id": key, **entry.model_dump(exclude={"config_revision"}), "github_authenticated": False}
+            if entry.config.kind == "github":
+                access = public_github_access(repository(entry.config.url))
+                item["github_authenticated"] = access["configured"]
+                item["github_token"] = access
+            sources.append(item)
         first = next((item for item in sources if item["id"] == DEFAULT_SOURCE), sources[0] if sources else {})
         return {
             "sources": sources,
             "config": first.get("config"), "active": first.get("active"), "error": first.get("error"),
             "github_authenticated": first.get("github_authenticated", False), "syncing": syncing,
             "local_available": bool(os.getenv("DENGCONG_KNOWLEDGE_LOCAL_ROOT", "").strip()),
-            "legacy_configured": legacy_configured(),
-            "legacy_forced": legacy_forced(),
+            "github_proxy": github_proxy_view(),
+            "credentials_error": credentials_problem(),
         }
 
-    def save(self, config: SourceConfig, source_id: str = DEFAULT_SOURCE, *, add: bool = False):
+    def save(self, config: SourceConfig, source_id: str = DEFAULT_SOURCE, *, add: bool = False,
+             github_token: str = "", clear_github_token: bool = False):
         config = config.normalized()
+        typed_token = github_token.strip()
+        if config.kind != "github" and (typed_token or clear_github_token):
+            raise SourceError("服务器目录不使用 GitHub 令牌。")
+        if typed_token and clear_github_token:
+            raise SourceError("不能同时填写新令牌并清除已保存令牌。")
         if config.kind == "local":
             with local_directory(config.directory):
                 pass
+        repo = repository(config.url) if config.kind == "github" else None
         with self._lock("state.lock"):
             state = self._state()
             if add and not state.sources:
@@ -169,11 +186,16 @@ class KnowledgeStore:
                 raise SourceError("此知识源已配置。")
             if existing is None and len(state.sources) >= MAX_SOURCES:
                 raise SourceError(f"最多可配置 {MAX_SOURCES} 个知识源。")
+            previous_repo = repository(existing.config.url) if existing and existing.config.kind == "github" else None
             if existing is None or config != existing.config:
                 state.sources[source_id] = SourceEntry(
                     config=config, config_revision=uuid4().hex, active=existing.active if existing else None,
                 )
                 self._set_state(state)
+            if repo and (typed_token or clear_github_token):
+                store_github_token(repo, typed_token, clear=clear_github_token)
+            if previous_repo and previous_repo != repo and not _repo_used(state, previous_repo):
+                drop_github_token(previous_repo)
         return {**self.status(), "saved_source_id": source_id}
 
     def _clean_snapshots(self, state: SourceState):
@@ -190,7 +212,10 @@ class KnowledgeStore:
             state = self._state()
             if source_id not in state.sources:
                 raise SourceError("找不到此知识源。")
-            del state.sources[source_id]
+            removed = state.sources.pop(source_id)
+            repo = repository(removed.config.url) if removed.config.kind == "github" else None
+            if repo and not _repo_used(state, repo):
+                drop_github_token(repo)
             self._set_state(state)
             self._clean_snapshots(state)
         return self.status()
@@ -293,13 +318,3 @@ class KnowledgeStore:
             return True
         current = self.active_sources().get(source_id)
         return bool(current and self._corpus_path(current).is_file())
-
-
-def legacy_configured():
-    return any(os.getenv(name) for name in (
-        "SUPERMEW_RETRIEVE_URL", "SUPERMEW_TOKEN", "SUPERMEW_KNOWLEDGE_BASE_ID",
-    ))
-
-
-def legacy_forced():
-    return os.getenv("DENGCONG_KNOWLEDGE_FORCE_SUPERMEW") == "1"

@@ -858,6 +858,11 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--primary); }
   cursor: pointer;
 }
 .check input { margin-top: 3px; flex-shrink: 0; }
+#runtime-governance-field[hidden],
+#runtime-confirm-check[hidden],
+#runtime-clear-key[hidden],
+#runtime-enable-confirm[hidden],
+#runtime-settings-file-error[hidden] { display: none !important; }
 .inline-note { display: block; font-size: .75rem; font-weight: 400; color: var(--text-secondary); }
 .consent {
   padding: 10px 12px;

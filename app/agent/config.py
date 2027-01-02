@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+from app.runtime_settings import flag
+
 ModelProtocol = Literal["openai", "anthropic"]
 DEFAULT_READ_TIMEOUT_SECONDS = 60
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "private" / "llm-config.json"
@@ -183,7 +185,7 @@ def load_effective_settings() -> ModelSettings:
 
 
 def public_model_config() -> dict:
-    model_context_enabled = os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") == "1"
+    model_context_enabled = flag("model_context")
     file_exists = config_path().is_file()
     try:
         settings = load_effective_settings()

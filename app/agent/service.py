@@ -27,6 +27,7 @@ from app.memory.service import MemoryStore
 from app.ops import performance
 from app.retrieval.evidence import Evidence
 from app.retrieval.memory import search_candidates
+from app.runtime_settings import flag
 
 Mode = Literal['assistant', 'twin']
 DEFAULT_MODEL_READ_TIMEOUT_SECONDS = DEFAULT_READ_TIMEOUT_SECONDS
@@ -193,7 +194,7 @@ class ChatModel:
 
     @classmethod
     def from_env(cls):
-        if os.getenv('DENGCONG_ENABLE_MODEL_CONTEXT') != '1':
+        if not flag('model_context'):
             raise ValueError('Model calls disabled: set DENGCONG_ENABLE_MODEL_CONTEXT=1 only for a trusted provider')
         settings = load_effective_settings()
         if settings.source == 'unconfigured':

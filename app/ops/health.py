@@ -9,15 +9,20 @@ from app.cognition.publication import cognition_mode
 from app.evaluation.models import Run
 from app.knowledge.local import LocalKnowledgeProvider
 from app.knowledge.provider import KnowledgeUnavailable
-from app.knowledge.snapshot import KnowledgeStore, legacy_configured, legacy_forced
+from app.knowledge.snapshot import KnowledgeStore
+from app.runtime_settings import flag
 from app.web.operations import SCHEMA_REVISION, WebOperation
 
 
 def status(services=default_services) -> dict:
-    flags = {name: os.getenv(f"DENGCONG_ENABLE_{name.upper()}") == "1" for name in (
-        "web", "model_context", "feedback", "evolution", "publication", "skill_export",
-        "evaluation", "evaluation_model_calls", "web_governance",
-    )}
+    overlay_flags = {"model_context", "feedback", "evolution", "evaluation_model_calls"}
+    flags = {
+        name: flag(name) if name in overlay_flags else os.getenv(f"DENGCONG_ENABLE_{name.upper()}") == "1"
+        for name in (
+            "web", "model_context", "feedback", "evolution", "publication", "skill_export",
+            "evaluation", "evaluation_model_calls", "web_governance",
+        )
+    }
     checks = {}
     pending = None
     try:
@@ -72,7 +77,7 @@ def status(services=default_services) -> dict:
     checks["knowledge"] = {"status": "not_configured"}
     try:
         store = KnowledgeStore()
-        if (not legacy_forced() and store.active()) or legacy_configured() or legacy_forced():
+        if store.active():
             provider = services.knowledge_factory()
             if isinstance(provider, LocalKnowledgeProvider):
                 snapshots = provider.snapshots
@@ -85,7 +90,7 @@ def status(services=default_services) -> dict:
                     "sources": len(snapshots), "documents": sum(snapshot.documents for snapshot in ready),
                 }
             else:
-                checks["knowledge"] = {"status": "not_tested", "provider": "supermew"}
+                checks["knowledge"] = {"status": "not_tested", "provider": getattr(provider, "provider", "custom")}
     except (KnowledgeUnavailable, ValueError, OSError):
         checks["knowledge"] = {"status": "unavailable"}
 

@@ -2,10 +2,10 @@
 import asyncio
 import base64
 import json
-import os
 
 import httpx
 
+from app.runtime_settings import tts_settings
 from app.web.security import WebError
 
 MIMO_ENDPOINT = "https://api.xiaomimimo.com/v1/chat/completions"
@@ -15,10 +15,9 @@ MAX_MIMO_RESPONSE = 8 * 1024 * 1024
 
 
 async def synthesize_mimo(text: str) -> bytes:
-    key = os.getenv("DENGCONG_MIMO_TTS_API_KEY", "").strip()
+    key, voice = tts_settings()
     if not key:
-        raise WebError(503, "tts_not_configured", "MiMo TTS 朗读尚未配置，请检查服务端 API Key。")
-    voice = os.getenv("DENGCONG_MIMO_TTS_VOICE", "").strip() or "mimo_default"
+        raise WebError(503, "tts_not_configured", "MiMo TTS 朗读尚未配置，请在系统运维中保存 API Key，或在环境变量中配置。")
     payload = {
         "model": MIMO_MODEL,
         "messages": [{"role": "assistant", "content": text}],

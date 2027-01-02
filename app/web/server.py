@@ -21,6 +21,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from app.agent.config import public_model_config, reset_ui_config, save_ui_config
+from app.runtime_settings import flag, public_view, reset_ui, save_ui
 from app.agent.service import InvalidModelAnswer, ModelReadTimeout, Request as DecisionRequest, model_read_timeout_seconds
 from app.application import services as default_services
 from app.cognition.errors import (
@@ -32,7 +33,7 @@ from app.evaluation.models import EvaluationError, check_text
 from app.evolution.models import ProposalStatus
 from app.evolution.service import _redact, require_evolution, safe_text
 from app.evolution.store import EvolutionError
-from app.knowledge.config import SourceBusy, SourceConfig, SourceError
+from app.knowledge.config import UNREADABLE_CREDENTIALS, SourceBusy, SourceConfig, SourceError, save_github_proxy
 from app.knowledge.provider import KnowledgeUnavailable
 from app.knowledge.snapshot import DEFAULT_SOURCE, KnowledgeStore
 from app.ops.health import status
@@ -144,6 +145,46 @@ class ModelConfigTest(Body):
 
 class DevSyncRequest(Body):
     confirmed: bool = False
+
+
+class RuntimeFlagsUpdate(Body):
+    model_context: bool
+    feedback: bool
+    evolution: bool
+    evaluation_model_calls: bool
+
+
+class RuntimeSpeechUpdate(Body):
+    voice: Annotated[str, SC(strip_whitespace=True, max_length=64)] = ""
+    api_key: Annotated[str, SC(max_length=512)] = ""
+    clear_api_key: bool = False
+
+
+class RuntimeSettingsUpdate(Body):
+    flags: RuntimeFlagsUpdate
+    tts: RuntimeSpeechUpdate
+    analysis_hourly_calls: int
+    confirm_enable: bool = False
+
+
+class KnowledgeSourceWrite(Body):
+    kind: Literal["local", "github"]
+    directory: Annotated[str, SC(strip_whitespace=True, max_length=1024)] = ""
+    url: Annotated[str, SC(strip_whitespace=True, max_length=160)] = ""
+    branch: Annotated[str, SC(strip_whitespace=True, max_length=250)] = ""
+    subdirectory: Annotated[str, SC(strip_whitespace=True, max_length=500)] = ""
+    github_token: Annotated[str, SC(max_length=512)] = ""
+    clear_github_token: bool = False
+
+    def source_config(self) -> SourceConfig:
+        return SourceConfig.model_validate(self.model_dump(
+            include={"kind", "directory", "url", "branch", "subdirectory"},
+        ))
+
+
+class GitHubProxyUpdate(Body):
+    choice: Literal["env", "direct", "url"]
+    url: Annotated[str, SC(strip_whitespace=True, max_length=300)] = ""
 
 
 def invalid() -> WebError:
@@ -287,7 +328,7 @@ STATIC_FILES = {
     "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
     **{f"/static/{name}.js": (f"{name}.js", "text/javascript") for name in (
         "workbench", "workspace", "api", "ui", "decisions", "evaluation",
-        "read-aloud", "model-config",
+        "read-aloud", "model-config", "runtime-settings",
     )},
 }
 PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}
@@ -439,9 +480,62 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         await body(request, Body)
         return output(await asyncio.to_thread(reset_ui_config))
 
+    def apply_governance(view: dict) -> dict:
+        view["governance_enabled"] = (
+            security.config.governance_hash is not None
+            and os.getenv("DENGCONG_ENABLE_WEB_GOVERNANCE") == "1"
+        )
+        return view
+
+    def runtime_settings_error(error: ValueError) -> WebError:
+        text = str(error).casefold()
+        if "model context" in text:
+            return WebError(400, "model_context_required", "评估模型调用需要同时打开模型上下文。")
+        if "voice" in text:
+            return WebError(400, "invalid_voice", "音色仅支持字母、数字、下划线和短横线，最长 64 个字符。")
+        if "api key" in text:
+            return WebError(400, "invalid_api_key", "朗读密钥不能包含空白或不可打印字符。")
+        if "clear" in text:
+            return WebError(400, "invalid_tts_key", "不能同时填写新密钥并清除已保存密钥。")
+        if "hourly" in text:
+            return WebError(400, "invalid_analysis_limit", "分析每小时调用上限须为 3 到 300 的整数。")
+        return WebError(400, "invalid_runtime_settings", "请检查开关和朗读配置。")
+
+    async def get_runtime_settings(_request):
+        return output(apply_governance(await asyncio.to_thread(public_view)))
+
+    async def update_runtime_settings(request):
+        data = await body(request, RuntimeSettingsUpdate)
+        current = apply_governance(await asyncio.to_thread(public_view))
+        enabling = [
+            name for name in ("model_context", "feedback", "evolution", "evaluation_model_calls")
+            if getattr(data.flags, name) and not current["flags"][name]["enabled"]
+        ]
+        if enabling:
+            if current["governance_enabled"]:
+                security.require_review(request.state.session_key)
+            elif not data.confirm_enable:
+                raise WebError(400, "confirmation_required", "打开模型、反馈、进化或评估调用前，请勾选确认。")
+        try:
+            saved = await asyncio.to_thread(
+                save_ui,
+                flags=data.flags.model_dump(),
+                voice=data.tts.voice,
+                api_key=data.tts.api_key,
+                clear_api_key=data.tts.clear_api_key,
+                hourly_calls=data.analysis_hourly_calls,
+            )
+        except ValueError as error:
+            raise runtime_settings_error(error) from None
+        return output(apply_governance(saved))
+
+    async def reset_runtime_settings(request):
+        await body(request, Body)
+        return output(apply_governance(await asyncio.to_thread(reset_ui)))
+
     async def test_model_config(request):
         data = await body(request, ModelConfigTest)
-        if not data.authorize_test or os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
+        if not data.authorize_test or not flag("model_context"):
             raise forbidden()
         if paid.locked():
             raise WebError(429, "model_busy", "已有模型请求在运行，请稍后重试。", retryable=True)
@@ -567,7 +661,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def decide(request):
         data = await body(request, Decide)
-        if not data.authorize_model or os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
+        if not data.authorize_model or not flag("model_context"):
             raise forbidden()
         check_text(data.question)
         check_text(data.keywords)
@@ -645,7 +739,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
 
     async def feedback(request):
         data = await body(request, Feedback)
-        if not data.confirmed or os.getenv("DENGCONG_ENABLE_FEEDBACK") != "1":
+        if not data.confirmed or not flag("feedback"):
             raise forbidden()
         require_evolution()
         check_text(data.title)
@@ -687,9 +781,16 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         return key
 
     async def save_knowledge_source(request, *, add=False):
-        data = await body(request, SourceConfig)
+        data = await body(request, KnowledgeSourceWrite)
         try:
-            return output(await asyncio.to_thread(KnowledgeStore().save, data, knowledge_source_key(request), add=add))
+            config = data.source_config()
+        except ValidationError:
+            raise WebError(400, "invalid_knowledge_source", "请检查知识源地址、分支和目录。") from None
+        try:
+            return output(await asyncio.to_thread(
+                KnowledgeStore().save, config, knowledge_source_key(request), add=add,
+                github_token=data.github_token, clear_github_token=data.clear_github_token,
+            ))
         except SourceError as error:
             raise WebError(400, "invalid_knowledge_source", str(error)) from None
         except OSError:
@@ -706,7 +807,19 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         try:
             return output(await asyncio.to_thread(KnowledgeStore().remove, knowledge_source_key(request)))
         except SourceError as error:
+            if str(error) == UNREADABLE_CREDENTIALS:
+                raise WebError(400, "knowledge_credentials_unreadable", str(error)) from None
             raise WebError(404, "knowledge_source_not_found", str(error)) from None
+
+    async def update_github_proxy(request):
+        data = await body(request, GitHubProxyUpdate)
+        try:
+            await asyncio.to_thread(save_github_proxy, data.choice, data.url)
+            return output(await asyncio.to_thread(KnowledgeStore().status))
+        except SourceError as error:
+            raise WebError(400, "invalid_github_proxy", str(error)) from None
+        except OSError:
+            raise WebError(503, "knowledge_source_unavailable", "知识配置无法保存，请检查存储权限。") from None
 
     async def sync_knowledge_source(request):
         data = await body(request, SourceConfig)
@@ -780,6 +893,9 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("POST", "/api/v1/system/model-config", update_model_config),
         ("POST", "/api/v1/system/model-config/reset", reset_model_config),
         ("POST", "/api/v1/system/model-config/test", test_model_config),
+        ("GET", "/api/v1/system/runtime-settings", get_runtime_settings),
+        ("POST", "/api/v1/system/runtime-settings", update_runtime_settings),
+        ("POST", "/api/v1/system/runtime-settings/reset", reset_runtime_settings),
         ("GET", "/api/v1/system/dev-sync", get_dev_sync),
         ("POST", "/api/v1/system/dev-sync", run_dev_sync),
         ("POST", "/api/v1/speech/mimo", speak),
@@ -796,6 +912,7 @@ def create_app(config: WebConfig | None = None, *, services=default_services, cl
         ("POST", "/api/v1/knowledge/source/{source_id}", update_knowledge_source),
         ("POST", "/api/v1/knowledge/source/{source_id}/sync", sync_knowledge_source),
         ("POST", "/api/v1/knowledge/source/{source_id}/remove", remove_knowledge_source),
+        ("POST", "/api/v1/knowledge/github-proxy", update_github_proxy),
         ("GET", "/api/v1/cognition/current", current), ("GET", "/api/v1/cognition/search", cognition),
         ("GET", "/api/v1/cognition/versions", versions), ("GET", "/api/v1/cognition/versions/{id}", version),
         ("GET", "/api/v1/cognition/proposals", proposals), ("GET", "/api/v1/cognition/proposals/{id}", proposal),

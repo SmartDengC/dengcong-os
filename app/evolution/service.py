@@ -117,7 +117,8 @@ ProposalOutput = TypeAdapter(Annotated[Candidate | NoCandidate, Field(discrimina
 
 
 def require_evolution() -> None:
-    if os.getenv("DENGCONG_ENABLE_EVOLUTION") != "1":
+    from app.runtime_settings import flag
+    if not flag("evolution"):
         raise EvolutionError("Evolution writes disabled; set DENGCONG_ENABLE_EVOLUTION=1")
 
 

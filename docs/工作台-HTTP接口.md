@@ -19,7 +19,10 @@
 | --- | --- | --- |
 | GET | /health/live | 仅 status。无需会话。 |
 | GET | /health/ready | 已认证。就绪时 200，未就绪时 503，正文为健康状态。 |
-| GET | /api/v1/system/status | 时间、核心依赖、版本、开关及未完成操作计数。 |
+| GET | /api/v1/system/status | 时间、核心依赖、版本、开关及未完成操作计数。模型上下文、反馈、进化和评估模型调用反映界面覆盖层。 |
+| GET | /api/v1/system/runtime-settings | 四项功能开关、分析每小时上限、MiMo 密钥掩码与音色、来源和治理是否启用。不返回密钥明文。 |
+| POST | /api/v1/system/runtime-settings | flags、tts.voice、tts.api_key、tts.clear_api_key、analysis_hourly_calls（3–300）、confirm_enable。打开原先关闭的开关时，已启用治理则需五分钟内的治理复验，否则 confirm_enable=true。空密钥保留已保存的界面密钥。修改上限不需要额外确认。 |
+| POST | /api/v1/system/runtime-settings/reset | 空对象。删除界面覆盖层并回到环境变量。 |
 | POST | /api/v1/speech/mimo | text 最多 1200 字符，authorize_mimo=true。需配置服务端 MiMo API Key，成功返回 audio/mpeg。 |
 | POST | /api/v1/decisions | question、mode、keywords、include_knowledge、authorize_model、save_run、authorize_save、request_id、prepare_save。保存时返回具有 run_id 的持久快照。未保存且 prepare_save=true 时返回当前会话可用的 draft_id。 |
 | POST | /api/v1/decisions/drafts/{id}/save | authorize_save=true。保存服务端保留的原始结果，返回具有 run_id 的快照。重复请求返回同一记录。草稿最多保留 15 分钟，最长到当前会话结束。 |
@@ -31,11 +34,12 @@
 | POST | /api/v1/feedback | title、feedback、occurred_on、run_id、request_id、confirmed。返回待审核记录。 |
 | GET | /api/v1/memory | query、kind 可选、limit 上限 20。kind 接受 decision、experience、feedback。 |
 | POST | /api/v1/knowledge/search | query、top_k 默认 5，上限 10。返回 provider 和 matches，文件检索另有 revision 与 relaxed。匹配为空返回 200，依赖故障返回 503。 |
-| GET | /api/v1/knowledge/source | 查看已保存的来源列表、各来源启用的快照和最近一次失败原因。 |
-| POST | /api/v1/knowledge/source | 保存设置。本地源使用 kind=local 和 directory，GitHub 源使用 kind=github、url、branch 和 subdirectory。 |
+| GET | /api/v1/knowledge/source | 查看已保存的来源列表、各来源启用的快照、最近一次失败原因、GitHub 令牌掩码和全局同步代理。不返回令牌明文。 |
+| POST | /api/v1/knowledge/source | 保存设置。本地源使用 kind=local 和 directory，GitHub 源使用 kind=github、url、branch 和 subdirectory，并可带 github_token、clear_github_token。令牌写入凭据文件，不进入 state.json。空令牌保留已保存的界面令牌。 |
 | POST | /api/v1/knowledge/source/sync | 兼容原有的默认来源同步入口。 |
-| POST | /api/v1/knowledge/source/add | 保存新来源并返回 saved_source_id。 |
-| POST | /api/v1/knowledge/source/{source_id} | 更新指定知识源的设置。 |
+| POST | /api/v1/knowledge/source/add | 保存新来源并返回 saved_source_id。GitHub 源可同时提交 github_token。 |
+| POST | /api/v1/knowledge/github-proxy | choice 为 env、direct 或 url。url 为不含账号的 HTTP(S) 地址。env 删除界面代理并回到环境变量。 |
+| POST | /api/v1/knowledge/source/{source_id} | 更新指定知识源的设置。字段与保存设置相同。 |
 | POST | /api/v1/knowledge/source/{source_id}/sync | 同步指定来源，成功后更新该来源快照。并发同步返回 409。 |
 | POST | /api/v1/knowledge/source/{source_id}/remove | 移除指定来源及其检索快照。 |
 | GET | /api/v1/cognition/current | 当前模式、哈希、提交与版本。 |

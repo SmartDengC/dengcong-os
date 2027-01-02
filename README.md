@@ -110,7 +110,6 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 - [性能与质量回放](docs/性能与质量回放.md)介绍离线基准、证据质量对照与可选的耗时和 Token 统计。
 
 - [文档知识库](docs/文档知识库.md)介绍服务器目录、GitHub 同步与本地检索。
-- [V0.3 SuperMew 知识库](docs/v0.3-SuperMew知识库适配.md)介绍检索接口、认证配置和联调。
 - [V0.4 双模式决策](docs/v0.4-双模式决策引擎.md)介绍模型配置、证据来源和调用示例。
 - [V0.5 认知进化](docs/v0.5-认知进化引擎.md)介绍数据库初始化、反馈关联和候选审批。
 - [V0.6 发布与运维](docs/v0.6-认知版本管理与发布.md)介绍受管版本、显式迁移、发布恢复、回滚和脱敏导出。
@@ -122,4 +121,4 @@ uv run --env-file .env python -m app.memory.cli search Python --kind decision
 uv run --locked python -m pytest -q
 ```
 
-自动化测试使用临时 SQLite、测试 Skill、临时 Git 仓库和模拟服务。若本地支持 PostgreSQL 初始化和 Unix socket，会额外在一次性实例验证迁移与发布锁。远程数据库、SuperMew 与模型联调步骤见对应的功能文档。
+自动化测试使用临时 SQLite、测试 Skill、临时 Git 仓库和模拟服务。若本地支持 PostgreSQL 初始化和 Unix socket，会额外在一次性实例验证迁移与发布锁。远程数据库与模型联调步骤见对应的功能文档。

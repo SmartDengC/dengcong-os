@@ -20,10 +20,11 @@ def require_evaluation() -> None:
 
 
 def require_model_calls() -> None:
+    from app.runtime_settings import flag
     require_evaluation()
-    if os.getenv("DENGCONG_ENABLE_EVALUATION_MODEL_CALLS") != "1":
+    if not flag("evaluation_model_calls"):
         raise EvaluationError("Evaluation model calls disabled; set DENGCONG_ENABLE_EVALUATION_MODEL_CALLS=1")
-    if os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
+    if not flag("model_context"):
         raise EvaluationError("Existing model-context authorization is required")
 
 

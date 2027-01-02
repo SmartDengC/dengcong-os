@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { getKnowledgeSource, removeKnowledgeSource, saveKnowledgeSource, syncKnowledgeSource } from "@/utils/api";
+import { getKnowledgeSource, removeKnowledgeSource, saveKnowledgeProxy, saveKnowledgeSource, syncKnowledgeSource } from "@/utils/api";
 import { formatBeijingTime } from "@/utils/format";
 
 const props = defineProps({ active: Boolean });
@@ -11,11 +11,16 @@ const emptySource = () => ({ kind: "local", directory: "", url: "", branch: "", 
 
 const drawerOpen = ref(false);
 const form = ref(emptySource());
+const tokenInput = ref("");
+const clearToken = ref(false);
+const proxyChoice = ref("env");
+const proxyUrl = ref("");
 const state = ref(null);
 const selectedId = ref("");
 const busy = ref("");
 const error = ref("");
 const notice = ref("");
+const proxyStatus = ref("");
 
 let request = null;
 let timer = null;
@@ -29,9 +34,38 @@ const isSyncing = computed(() => busy.value === "sync" || Boolean(state.value?.s
 const canSync = computed(
   () => !busy.value && !state.value?.syncing && (form.value.kind !== "github" || Boolean(form.value.url.trim())),
 );
+const repoChanged = computed(() => {
+  if (form.value.kind !== "github" || !selected.value?.config) return false;
+  return form.value.url.trim().replace(/\/$/, "") !== (selected.value.config.url || "").replace(/\/$/, "");
+});
+const showClearToken = computed(
+  () => form.value.kind === "github" && selected.value?.github_token?.source === "ui" && !repoChanged.value,
+);
+const tokenHint = computed(() => {
+  if (form.value.kind !== "github") return "";
+  const access = selected.value?.github_token;
+  if (!isEditing.value || !access || repoChanged.value) {
+    return repoChanged.value
+      ? "更换仓库地址后，请重新填写该仓库的只读 Token。留空不会沿用上一地址的令牌。"
+      : "私有仓库填写只读 Token。公开仓库可以留空。令牌按仓库地址保存，不写入同步状态。";
+  }
+  if (access.configured) {
+    const where = access.source === "ui" ? "界面" : "环境变量";
+    const hint = access.hint ? `（${access.hint}）` : "";
+    return `读取凭据来自${where}${hint}。留空保持不变，不会回显明文。同一仓库的知识源共用此令牌。`;
+  }
+  return "尚未配置读取凭据。私有仓库请填写只读 Token，公开仓库可以留空。";
+});
+const proxySummary = computed(() => {
+  const proxy = state.value?.github_proxy;
+  if (!proxy) return "正在读取同步代理…";
+  if (proxy.error && proxy.choice !== "env") return proxy.error;
+  const via = proxy.source === "ui" ? "界面配置" : proxy.source === "env" ? "环境变量" : "默认直连";
+  const effect = proxy.effective ? proxy.effective : "直连";
+  return proxy.error ? `${proxy.error} 当前生效：${effect}（${via}）。` : `当前生效：${effect}（${via}）。`;
+});
 
 const triggerTone = computed(() => {
-  if (state.value?.legacy_forced) return "is-primary";
   if (isSyncing.value) return "is-warning";
   if (!state.value || !sources.value.length) return "is-neutral";
   if (sources.value.some((item) => Boolean(item.error))) return "is-danger";
@@ -40,7 +74,6 @@ const triggerTone = computed(() => {
 });
 
 const triggerLabel = computed(() => {
-  if (state.value?.legacy_forced) return "知识源 · SuperMew";
   if (!state.value) return "知识源设置";
   if (!sources.value.length) return "配置知识源";
   return `知识源 · ${sources.value.length}`;
@@ -73,9 +106,16 @@ function selectSource(id) {
   selectedId.value = id;
   const target = sources.value.find((source) => source.id === id);
   form.value = { ...emptySource(), ...target?.config };
+  tokenInput.value = "";
+  clearToken.value = false;
   if (!id && sources.value.length) form.value.kind = "github";
   notice.value = "";
   error.value = "";
+}
+
+function applyProxy(proxy) {
+  proxyChoice.value = proxy?.choice || "env";
+  proxyUrl.value = proxy?.choice === "url" ? proxy.url || "" : "";
 }
 
 function startAdd() {
@@ -115,6 +155,7 @@ async function load(fill = true) {
     state.value = data;
     if (fill) {
       selectSource(selected.value?.id || sources.value[0]?.id || "");
+      applyProxy(data.github_proxy);
     }
   } catch (err) {
     if (!controller.signal.aborted && drawerOpen.value) {
@@ -135,6 +176,10 @@ async function save(sync) {
     error.value = "请填写 GitHub 仓库地址。";
     return;
   }
+  if (clearToken.value && tokenInput.value.trim()) {
+    error.value = "不能同时填写新令牌并清除已保存令牌。";
+    return;
+  }
   clearTimeout(timer);
   timer = null;
   request?.abort();
@@ -152,6 +197,8 @@ async function save(sync) {
             url: form.value.url.trim(),
             branch: form.value.branch.trim(),
             subdirectory: form.value.subdirectory.trim(),
+            github_token: tokenInput.value,
+            clear_github_token: clearToken.value,
           };
     const saved = await saveKnowledgeSource(selectedId.value, payload, controller.signal);
     if (controller.signal.aborted) return;
@@ -172,6 +219,39 @@ async function save(sync) {
       request = null;
       await load(false);
     }
+  } finally {
+    if (request === controller) {
+      request = null;
+      busy.value = "";
+      poll();
+    }
+  }
+}
+
+async function saveProxy() {
+  if (busy.value || state.value?.syncing) return;
+  if (proxyChoice.value === "url" && !proxyUrl.value.trim()) {
+    proxyStatus.value = "请填写 HTTP(S) 代理地址，或改选直连。";
+    return;
+  }
+  clearTimeout(timer);
+  timer = null;
+  request?.abort();
+  const controller = new AbortController();
+  request = controller;
+  busy.value = "proxy";
+  proxyStatus.value = "";
+  try {
+    const data = await saveKnowledgeProxy(
+      { choice: proxyChoice.value, url: proxyChoice.value === "url" ? proxyUrl.value.trim() : "" },
+      controller.signal,
+    );
+    if (controller.signal.aborted) return;
+    state.value = data;
+    applyProxy(data.github_proxy);
+    proxyStatus.value = data.github_proxy?.error || "同步代理已保存，下次同步时生效。";
+  } catch (err) {
+    if (!controller.signal.aborted) proxyStatus.value = err?.message || "保存同步代理失败。";
   } finally {
     if (request === controller) {
       request = null;
@@ -252,10 +332,7 @@ onBeforeUnmount(cancel);
     data-testid="knowledge-source-drawer"
   >
     <div class="dc-ks-body">
-      <div v-if="state?.legacy_forced" class="dc-ks-banner is-info" role="status">
-        当前已启用临时回退：SuperMew 服务。
-      </div>
-
+      <p v-if="state?.credentials_error" class="dc-ks-note is-warn" role="status">{{ state.credentials_error }}</p>
       <!-- Configured Sources List -->
       <section class="dc-ks-section" aria-label="已配置的知识源">
         <div class="dc-ks-section-head">
@@ -389,6 +466,29 @@ onBeforeUnmount(cancel);
                 />
               </div>
             </div>
+
+            <div class="dc-ks-field">
+              <label class="dc-ks-label">只读 Token</label>
+              <el-input
+                v-model="tokenInput"
+                type="password"
+                show-password
+                :disabled="Boolean(busy)"
+                maxlength="512"
+                autocomplete="new-password"
+                placeholder="留空保持已保存的令牌"
+                data-testid="knowledge-source-token"
+              />
+              <p class="dc-ks-note">{{ tokenHint }}</p>
+              <el-checkbox
+                v-if="showClearToken"
+                v-model="clearToken"
+                :disabled="Boolean(busy)"
+                data-testid="knowledge-source-clear-token"
+              >
+                清除界面中保存的令牌，改回环境变量
+              </el-checkbox>
+            </div>
           </template>
 
           <p v-if="selected?.active" class="dc-ks-active-summary" data-testid="knowledge-source-status">
@@ -449,6 +549,49 @@ onBeforeUnmount(cancel);
             </el-button>
           </div>
         </form>
+      </section>
+
+      <section class="dc-ks-section dc-ks-proxy" aria-label="GitHub 同步代理">
+        <div class="dc-ks-section-head">
+          <h3 class="dc-ks-section-title">GitHub 同步代理</h3>
+        </div>
+        <p class="dc-ks-note">对所有 GitHub 知识源生效。跟随环境变量时使用部署配置；选择直连则不走代理。</p>
+        <div class="dc-ks-field">
+          <label class="dc-ks-label">代理方式</label>
+          <el-select
+            v-model="proxyChoice"
+            class="dc-ks-control"
+            :disabled="Boolean(busy)"
+            data-testid="knowledge-proxy-choice"
+          >
+            <el-option label="跟随环境变量" value="env" />
+            <el-option label="直连" value="direct" />
+            <el-option label="指定 HTTP(S) 代理" value="url" />
+          </el-select>
+        </div>
+        <div v-if="proxyChoice === 'url'" class="dc-ks-field">
+          <label class="dc-ks-label">代理地址</label>
+          <el-input
+            v-model="proxyUrl"
+            :disabled="Boolean(busy)"
+            maxlength="300"
+            clearable
+            placeholder="http://127.0.0.1:7890"
+            data-testid="knowledge-proxy-url"
+          />
+        </div>
+        <p class="dc-ks-note" data-testid="knowledge-proxy-summary">{{ proxySummary }}</p>
+        <p v-if="proxyStatus" class="dc-ks-note" data-testid="knowledge-proxy-status" role="status">{{ proxyStatus }}</p>
+        <div class="dc-ks-actions">
+          <el-button
+            :loading="busy === 'proxy'"
+            :disabled="Boolean(busy) || Boolean(state?.syncing)"
+            data-testid="knowledge-proxy-save"
+            @click="saveProxy"
+          >
+            保存代理
+          </el-button>
+        </div>
       </section>
     </div>
   </el-drawer>
@@ -548,7 +691,8 @@ onBeforeUnmount(cancel);
   gap: 10px;
 }
 
-.dc-ks-form-section {
+.dc-ks-form-section,
+.dc-ks-proxy {
   padding-top: 18px;
   border-top: 1px solid var(--mold-border);
 }
@@ -756,6 +900,24 @@ onBeforeUnmount(cancel);
   font-size: 12px;
   color: var(--mold-warning);
   line-height: 1.5;
+}
+
+.dc-ks-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mold-text-secondary);
+  line-height: 1.5;
+}
+
+.dc-ks-note.is-warn {
+  color: var(--mold-warning);
+}
+
+.dc-ks-field .el-checkbox {
+  height: auto;
+  margin-top: 2px;
+  white-space: normal;
+  align-items: flex-start;
 }
 
 .dc-ks-active-summary {

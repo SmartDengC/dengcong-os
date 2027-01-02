@@ -4,10 +4,15 @@ import {createDecisions} from "./decisions.js";
 import {formatRate} from "./evaluation.js";
 import {createReadAloud} from "./read-aloud.js";
 import {createModelConfig} from "./model-config.js";
+import {createRuntimeSettings} from "./runtime-settings.js";
 
 const readAloud = createReadAloud();
 const decisions = createDecisions(navigate, readAloud);
 const modelConfig = createModelConfig(refreshHealth);
+const runtimeSettings = createRuntimeSettings(() => {
+  refreshHealth();
+  modelConfig.load();
+});
 const {renderHistoryList} = decisions;
 const checkNames = {database: "数据库", core_schema: "核心数据表", publication_schema: "发布账本",
   evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "知识库"};
@@ -487,6 +492,7 @@ function resetSession(note = "") {
   status("logout-status", "");
   decisions.reset();
   modelConfig.reset();
+  runtimeSettings.reset();
   setHistoryLayoutMode(false);
   setQuestionsLayoutMode(false);
   setFeedbackLayoutMode(false);
@@ -613,7 +619,8 @@ async function refreshHealth() {
   byId("system-health").append(element("p", "检查时间 " + time(data.observed_at), "metadata"));
   const flags = byId("system-flags");
   clear(flags);
-  meta(flags, Object.entries(data.capabilities || {}).map(([key, value]) => [capabilityNames[key] || key, value ? "启用" : "关闭"]));
+  const locked = ["web", "publication", "skill_export", "evaluation", "web_governance"];
+  meta(flags, locked.map((key) => [capabilityNames[key] || key, data.capabilities?.[key] ? "启用" : "关闭"]));
 }
 async function refreshDevSync() {
   const current = latest("dev-sync");
@@ -631,7 +638,7 @@ async function refreshDevSync() {
   }
 }
 async function system() {
-  await Promise.allSettled([refreshHealth(), modelConfig.load(), refreshDevSync()]);
+  await Promise.allSettled([refreshHealth(), modelConfig.load(), runtimeSettings.load(), refreshDevSync()]);
 }
 const loaders = {overview, system};
 const errors = {overview: "overview-health", system: "system-health"};

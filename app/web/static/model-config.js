@@ -135,7 +135,7 @@ export function createModelConfig(onUpdated) {
     testButton.disabled = !data.model_context_enabled || data.status !== "not_tested";
     setText("model-context-flag-note", data.model_context_enabled
       ? "模型上下文开关：已启用"
-      : "模型上下文开关：未启用（需在服务端环境变量设置 DENGCONG_ENABLE_MODEL_CONTEXT=1）");
+      : "模型上下文开关：未启用。可在下方「功能开关与朗读」中打开。");
     setText("model-web-search-note", data.web_search_supported
       ? "联网搜索：支持（DeepSeek 官方 HTTPS 接口）"
       : "联网搜索：不可用（仅 OpenAI 协议 + DeepSeek 官方 HTTPS 接口支持）");

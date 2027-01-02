@@ -332,7 +332,7 @@
         <div class="page-heading page-heading-row">
           <div>
             <h1>系统运维</h1>
-            <p>维护模型接入配置、检查核心依赖状态并核对运行开关。</p>
+            <p>维护模型接入、功能开关和朗读配置，并核对核心依赖。</p>
           </div>
           <button id="refresh" class="subtle" type="button">刷新状态</button>
         </div>
@@ -412,6 +412,83 @@
           </form>
         </section>
 
+        <section class="panel separated-panel" aria-labelledby="runtime-settings-title">
+          <div class="section-head model-config-head">
+            <div>
+              <h2 id="runtime-settings-title">功能开关与朗读</h2>
+              <p class="form-hint">保存后立即生效，无需重启。界面里保存过的值优先于环境变量；点「恢复环境变量」后回到 <span class="code">.env</span>。分析限额在下一次计费时读取。数据库、登录凭证、认知仓库和发布杀开关不能在这里修改。</p>
+            </div>
+            <div class="badge-group" aria-label="运行配置来源">
+              <span class="metadata">当前覆盖</span>
+              <span id="runtime-settings-source" class="pill">—</span>
+            </div>
+          </div>
+          <form id="runtime-settings-form" class="form-stack">
+            <p id="runtime-settings-file-error" class="status" role="status" hidden></p>
+            <div>
+              <p id="runtime-flags-label" class="form-hint">功能开关</p>
+              <div class="mode-picker" role="group" aria-labelledby="runtime-flags-label">
+                <label>
+                  <input name="model_context" type="checkbox">
+                  <span>模型上下文<small id="runtime-source-model_context">允许把选中的认知、记忆和知识发给已配置模型。每次决策和分析仍需单独授权。</small></span>
+                </label>
+                <label>
+                  <input name="feedback" type="checkbox">
+                  <span>反馈写入<small id="runtime-source-feedback">允许提交待审核反馈。</small></span>
+                </label>
+                <label>
+                  <input name="evolution" type="checkbox">
+                  <span>认知进化<small id="runtime-source-evolution">允许保存决策，并写入进化相关记录。</small></span>
+                </label>
+                <label>
+                  <input name="evaluation_model_calls" type="checkbox">
+                  <span>评估模型调用<small id="runtime-source-evaluation_model_calls">允许认知评估向模型发请求。需要同时打开模型上下文。</small></span>
+                </label>
+              </div>
+            </div>
+            <label>
+              <span>分析每小时调用上限</span>
+              <input name="analysis_hourly_calls" type="number" min="3" max="300" step="1" inputmode="numeric" required>
+              <small id="runtime-analysis-hint" class="field-hint">3–300，默认 30。保存后，下一次分析计费即按新上限计算。</small>
+            </label>
+            <div id="runtime-enable-confirm" hidden>
+              <div class="callout callout-warn">
+                <label class="check" id="runtime-confirm-check">
+                  <input name="confirm_enable" type="checkbox">
+                  <span>我确认打开所选开关。选中的证据可能发给已配置模型，反馈和进化记录会被写入。</span>
+                </label>
+                <label id="runtime-governance-field">
+                  <span>治理口令</span>
+                  <input name="governance_token" type="password" maxlength="128" autocomplete="current-password" spellcheck="false">
+                  <small class="field-hint">打开开关前需验证治理口令。通过后五分钟内有效。</small>
+                </label>
+              </div>
+            </div>
+            <div class="field-grid">
+              <label>
+                <span>MiMo 音色</span>
+                <input name="voice" maxlength="64" autocomplete="off" spellcheck="false" class="code" placeholder="mimo_default">
+                <small id="runtime-voice-hint" class="field-hint">默认 mimo_default。只使用字母、数字、下划线或短横线。</small>
+              </label>
+              <label>
+                <span>MiMo API Key</span>
+                <input name="api_key" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" placeholder="填入小米 MiMo API Key">
+                <small id="runtime-key-hint" class="field-hint">密钥只保存在服务端，权限 0600，不会回显明文。</small>
+              </label>
+              <label class="check field-span-2" id="runtime-clear-key" hidden>
+                <input name="clear_api_key" type="checkbox">
+                <span>清除界面中保存的朗读密钥，改回环境变量</span>
+              </label>
+            </div>
+            <p id="runtime-updated-note" class="metadata"></p>
+            <div class="actions">
+              <button class="primary" type="submit">保存开关、限额与朗读</button>
+              <button id="runtime-settings-reset" class="subtle button-danger-quiet" type="button" hidden>恢复环境变量</button>
+            </div>
+            <p id="runtime-settings-status" class="status" role="status"></p>
+          </form>
+        </section>
+
         <section id="dev-sync-panel" class="panel separated-panel" aria-labelledby="dev-sync-title" hidden>
           <div class="section-head">
             <div>
@@ -432,7 +509,8 @@
             <div id="system-health"></div>
           </section>
           <section class="panel">
-            <h2>本地操作与功能开关</h2>
+            <h2>本地操作与部署级开关</h2>
+            <p class="form-hint">上面可以改的是模型上下文、反馈、进化、评估模型调用和 MiMo 朗读。下面这些仍只来自环境变量。</p>
             <dl class="ops-list">
               <dt>启动与停止</dt><dd>在本人终端启动工作台，使用 Ctrl+C 停止；生产环境通过 systemd 管理。</dd>
               <dt>迁移与备份</dt><dd>在操作前停止写入，核对诊断结果。数据库迁移与恢复只通过本地运维流程执行。</dd>

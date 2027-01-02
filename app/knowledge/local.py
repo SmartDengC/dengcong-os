@@ -9,8 +9,7 @@ from threading import BoundedSemaphore
 from time import monotonic
 
 from app.knowledge.provider import KnowledgeChunk, KnowledgeUnavailable
-from app.knowledge.snapshot import ActiveSnapshot, KnowledgeStore, legacy_configured, legacy_forced
-from app.knowledge.supermew import SuperMewProvider
+from app.knowledge.snapshot import ActiveSnapshot, KnowledgeStore
 
 HAN = re.compile(r"[\u3400-\u9fff]+")
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
@@ -221,12 +220,8 @@ class LocalKnowledgeProvider:
 
 
 def configured_provider():
-    if legacy_forced():
-        return SuperMewProvider.from_env()
     store = KnowledgeStore()
     snapshots = store.active_sources()
     if snapshots:
         return LocalKnowledgeProvider(store, snapshots)
-    if legacy_configured():
-        return SuperMewProvider.from_env()
     raise KnowledgeUnavailable("请先配置并同步知识源。")

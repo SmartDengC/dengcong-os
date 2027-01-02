@@ -376,3 +376,7 @@ export function syncKnowledgeSource(sourceId, body, signal) {
 export function removeKnowledgeSource(sourceId, signal) {
   return apiRequest(`/knowledge/source/${encodeURIComponent(sourceId)}/remove`, { body: {}, signal });
 }
+
+export function saveKnowledgeProxy(body, signal) {
+  return apiRequest("/knowledge/github-proxy", { body, signal });
+}

@@ -13,6 +13,7 @@ from app.cognition.publication import cognition_mode
 from app.cognition.service import PublicationError
 from app.cognition.store import PublicationStore
 from app.evolution.service import checked_id, require_evolution
+from app.runtime_settings import flag
 from app.evolution.store import EvolutionError
 from app.web.analysis import STATUSES, WORKER_LOCK, AnalysisStore, run_analysis
 from app.web.governance import GovernanceJournal, publication_plan, recovery_plan
@@ -113,7 +114,7 @@ def governance_routes(services, security):
     async def start_analysis(request):
         security.require_governance()
         data = await body(request, Analyse)
-        if not data.authorize_model or os.getenv("DENGCONG_ENABLE_MODEL_CONTEXT") != "1":
+        if not data.authorize_model or not flag("model_context"):
             raise forbidden()
         require_evolution()
         if worker is None:
@@ -124,7 +125,7 @@ def governance_routes(services, security):
             analysis.reserve, str(data.request_id), checked_id(request.path_params["id"], "feedback ID"), data.reanalyze,
         )
         if created:
-            task = asyncio.create_task(run_analysis(analysis, services, attempt, config.analysis_hourly_calls))
+            task = asyncio.create_task(run_analysis(analysis, services, attempt))
             jobs.add(task)
             task.add_done_callback(jobs.discard)
         return output(attempt, 202 if attempt["status"] in ("queued", "running") else 200)
