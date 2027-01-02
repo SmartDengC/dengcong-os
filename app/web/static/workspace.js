@@ -1,20 +1,14 @@
 import {api, bindForm, endSession, getCsrf, latest, leavePage, onExpired, sessionGuard, setCsrf} from "./api.js";
-import {byId, clear, detail, element, formValue, labels, message, meta, pill, resultList,
-        row, rowButton, setText, short, status, time} from "./ui.js";
+import {byId, clear, element, message, meta, pill, row, setText, short, status, time} from "./ui.js";
 import {createDecisions} from "./decisions.js";
-import {createGovernance} from "./governance.js";
-import {evaluations, formatRate} from "./evaluation.js";
+import {formatRate} from "./evaluation.js";
 import {createReadAloud} from "./read-aloud.js";
-import {createQuestions} from "./questions.js";
 import {createModelConfig} from "./model-config.js";
 
 const readAloud = createReadAloud();
-const questions = createQuestions();
 const decisions = createDecisions(navigate, readAloud);
-const governance = createGovernance(navigate);
 const modelConfig = createModelConfig(refreshHealth);
-const {history, renderHistoryList} = decisions;
-const {feedbackList, proposals} = governance;
+const {renderHistoryList} = decisions;
 const checkNames = {database: "数据库", core_schema: "核心数据表", publication_schema: "发布账本",
   evaluation_schema: "评估数据表", web_schema: "工作台迁移", cognition: "正式认知", model: "模型服务", knowledge: "知识库"};
 const capabilityNames = {
@@ -82,8 +76,19 @@ function resetPymold() {
     const mount = byId(`pymold-${name}-mount`);
     if (mount) clear(mount);
     const loading = byId(`pymold-${name}-loading`);
-    if (loading) loading.hidden = false;
+    if (loading) {
+      loading.hidden = false;
+      loading.dataset.state = "";
+      loading.textContent = "正在加载视图…";
+    }
   }
+}
+function showPymoldError(name, error) {
+  const loading = byId(`pymold-${name}-loading`);
+  if (!loading) return;
+  loading.hidden = false;
+  loading.dataset.state = "error";
+  loading.textContent = error?.message || "无法加载新版视图资源，请确认前端已构建并重启 Web 服务后刷新页面。";
 }
 function ensurePymoldCss() {
   if (pymoldState.cssPromise) return pymoldState.cssPromise;
@@ -129,7 +134,7 @@ function schedulePymoldPreload() {
   pymoldState.preloadScheduled = true;
   const run = () => {
     if (byId("workspace").hidden || pymoldState.failed || pymoldState.modulePromise) return;
-    loadPymoldModule().catch(() => { /* silently fall back to legacy when opened */ });
+    loadPymoldModule().catch(() => { /* error will be surfaced when a view is opened */ });
   };
   if (typeof window.requestIdleCallback === "function") {
     window.requestIdleCallback(run, {timeout: 1500});
@@ -142,8 +147,6 @@ function setHistoryLayoutMode(isPymold) {
   const content = document.querySelector(".content");
   if (main) main.classList.toggle("is-history-pymold", isPymold);
   if (content) content.classList.toggle("is-history-pymold", isPymold);
-  byId("history-pymold-wrap").hidden = !isPymold;
-  byId("history-legacy-wrap").hidden = isPymold;
 }
 function ensurePymoldHistory(initialRunId = "") {
   if (pymoldState.instance) {
@@ -180,10 +183,6 @@ function setQuestionsLayoutMode(isPymold) {
   const content = document.querySelector(".content");
   if (main) main.classList.toggle("is-questions-pymold", isPymold);
   if (content) content.classList.toggle("is-questions-pymold", isPymold);
-  const wrap = byId("questions-pymold-wrap");
-  const legacy = byId("questions-legacy-wrap");
-  if (wrap) wrap.hidden = !isPymold;
-  if (legacy) legacy.hidden = isPymold;
 }
 function ensurePymoldQuestions() {
   if (pymoldState.questionsInstance) {
@@ -220,10 +219,6 @@ function setFeedbackLayoutMode(isPymold) {
   const content = document.querySelector(".content");
   if (main) main.classList.toggle("is-feedback-pymold", isPymold);
   if (content) content.classList.toggle("is-feedback-pymold", isPymold);
-  const wrap = byId("feedback-pymold-wrap");
-  const legacy = byId("feedback-legacy-wrap");
-  if (wrap) wrap.hidden = !isPymold;
-  if (legacy) legacy.hidden = isPymold;
 }
 function ensurePymoldFeedback(initialFeedbackId = "") {
   if (pymoldState.feedbackInstance) {
@@ -273,10 +268,6 @@ function setCognitionLayoutMode(isPymold) {
   const content = document.querySelector(".content");
   if (main) main.classList.toggle("is-cognition-pymold", isPymold);
   if (content) content.classList.toggle("is-cognition-pymold", isPymold);
-  const wrap = byId("cognition-pymold-wrap");
-  const legacy = byId("cognition-legacy-wrap");
-  if (wrap) wrap.hidden = !isPymold;
-  if (legacy) legacy.hidden = isPymold;
 }
 function ensurePymoldCognition(initialVersionId = "") {
   if (pymoldState.cognitionInstance) {
@@ -325,10 +316,6 @@ function setEvolutionLayoutMode(isPymold) {
   const content = document.querySelector(".content");
   if (main) main.classList.toggle("is-evolution-pymold", isPymold);
   if (content) content.classList.toggle("is-evolution-pymold", isPymold);
-  const wrap = byId("evolution-pymold-wrap");
-  const legacy = byId("evolution-legacy-wrap");
-  if (wrap) wrap.hidden = !isPymold;
-  if (legacy) legacy.hidden = isPymold;
 }
 function ensurePymoldEvolution(initialProposalId = "") {
   if (pymoldState.evolutionInstance) {
@@ -376,10 +363,6 @@ function setPymoldSimpleLayout(name, isPymold) {
   const content = document.querySelector(".content");
   if (main) main.classList.toggle(`is-${name}-pymold`, isPymold);
   if (content) content.classList.toggle(`is-${name}-pymold`, isPymold);
-  const wrap = byId(`${name}-pymold-wrap`);
-  const legacy = byId(`${name}-legacy-wrap`);
-  if (wrap) wrap.hidden = !isPymold;
-  if (legacy) legacy.hidden = isPymold;
 }
 function ensurePymoldMemory() {
   if (pymoldState.memoryInstance) {
@@ -499,12 +482,10 @@ function setStickyFooter(enabled) {
 }
 function resetSession(note = "") {
   readAloud.reset({clearCache: true});
-  questions.reset();
   resetPymold();
   endSession();
   status("logout-status", "");
   decisions.reset();
-  governance.leave();
   modelConfig.reset();
   setHistoryLayoutMode(false);
   setQuestionsLayoutMode(false);
@@ -515,22 +496,13 @@ function resetSession(note = "") {
   setStickyFooter(false);
   byId("dev-sync-panel").hidden = true;
   status("dev-sync-status", "");
-  for (const id of ["recent-runs", "history-list", "proposal-list", "version-list", "evaluation-list",
-                    "overview-health", "system-health", "system-flags", "cognition-version"]) clear(byId(id));
-  for (const select of byId("compare-form").querySelectorAll("select")) select.replaceChildren();
+  for (const id of ["recent-runs", "overview-health", "system-health", "system-flags"]) clear(byId(id));
   for (const id of ["summary-version", "summary-hash", "summary-health", "summary-time", "summary-proposals",
                     "summary-evaluation", "summary-coverage"]) setText(id, "—");
   byId("workspace").hidden = true;
   byId("login-view").hidden = false;
   byId("token").value = "";
   for (const form of document.querySelectorAll("#workspace form")) form.reset();
-  for (const id of ["history-detail", "proposal-detail", "proposal-diff", "version-detail",
-    "cognition-results", "memory-results", "knowledge-results", "evaluation-detail", "compare-detail",
-    "feedback-list", "feedback-detail", "publication-result"]) {
-    message(byId(id), "暂无可展示的内容。");
-  }
-  for (const id of ["preview", "review-form", "publication-form", "analysis-form"]) byId(id).hidden = true;
-  for (const id of ["analysis-status", "governance-status"]) status(id, "");
   status("login-status", note, note ? "error" : "");
 }
 function safeNextPath() {
@@ -539,7 +511,7 @@ function safeNextPath() {
   try {
     const target = new URL(raw, window.location.origin);
     if (target.origin !== window.location.origin) return null;
-    if (target.pathname === "/history" || target.pathname === "/history/legacy") {
+    if (target.pathname === "/history") {
       return `${target.pathname}${target.search}${target.hash}`;
     }
   } catch (_) {
@@ -548,9 +520,8 @@ function safeNextPath() {
   return null;
 }
 
-function historyUrl(id, {legacy = false} = {}) {
-  const base = legacy ? "/history/legacy" : "/history";
-  return id ? base + "?run_id=" + encodeURIComponent(id) : base;
+function historyUrl(id) {
+  return id ? "/history?run_id=" + encodeURIComponent(id) : "/history";
 }
 
 function replaceLocation(path) {
@@ -571,23 +542,18 @@ function openWorkspace() {
   }
   const params = new URLSearchParams(window.location.search);
   const runId = params.get("run_id") || params.get("id") || undefined;
-  if (window.location.pathname === "/history/legacy") {
-    navigate("history", runId, {legacy: true});
-    return;
-  }
   if (window.location.pathname === "/history") {
-    navigate("history", runId, {legacy: false});
+    navigate("history", runId);
     return;
   }
   const requested = params.get("view");
-  const legacy = params.get("legacy") === "1";
   if (requested === "history") {
-    navigate("history", runId, {legacy});
+    navigate("history", runId);
     schedulePymoldPreload();
     return;
   }
   if (requested && byId("view-" + requested)) {
-    navigate(requested, runId, {legacy});
+    navigate(requested, runId);
     schedulePymoldPreload();
     return;
   }
@@ -634,33 +600,6 @@ async function overview() {
     } catch (_) { if (current()) setText("summary-evaluation", "不可用"); }
   }
 }
-async function cognition() {
-  const visible = latest("cognition");
-  const version = byId("cognition-version"), list = byId("version-list");
-  const current = await api("/cognition/current");
-  if (!visible()) return;
-  clear(version);
-  meta(version, [["读取模式", current.source_mode], ["版本", current.version_number],
-    ["提交", current.git_commit], ["内容哈希", current.content_sha256]]);
-  if (current.source_mode === "legacy") { message(list, "当前使用旧版 Skill。受管模式启用后可查版本历史。"); return; }
-  try {
-    const data = await api("/cognition/versions");
-    if (!visible()) return;
-    resultList(list, data.versions, (parent, item) => rowButton(parent, "版本 " + item.version_number,
-      (labels[item.state] || item.operation_type) + " · " + short(item.git_commit), async () => {
-        const selected = latest("version-detail");
-        const target = byId("version-detail");
-        try {
-          const loaded = await api("/cognition/versions/" + item.version_id);
-          if (!selected()) return;
-          clear(target);
-          meta(target, [["版本 ID", loaded.version_id], ["源提交", loaded.git_commit],
-            ["当前生效", loaded.active ? "是" : "否"], ["规则引用数", loaded.active_rule_ref_count],
-            ["发布时间", time(loaded.created_at)]]);
-        } catch (error) { if (selected()) message(target, error.message, true); }
-      }));
-  } catch (error) { if (visible()) message(list, error.message, true); }
-}
 async function refreshHealth() {
   const current = latest("system-health");
   let data;
@@ -694,92 +633,16 @@ async function refreshDevSync() {
 async function system() {
   await Promise.allSettled([refreshHealth(), modelConfig.load(), refreshDevSync()]);
 }
-const loaders = {overview, history, questions: questions.load, feedback: feedbackList, cognition,
-  evolution: proposals, evaluation: evaluations, system};
-const errors = {overview: "overview-health", history: "history-list", questions: "question-history-list", cognition: "cognition-version",
-  feedback: "feedback-list", evolution: "proposal-list", evaluation: "evaluation-list", system: "system-health"};
+const loaders = {overview, system};
+const errors = {overview: "overview-health", system: "system-health"};
 function setMenu(open) {
   byId("navigation").classList.toggle("open", open);
   byId("nav-overlay").hidden = !open;
   byId("menu").setAttribute("aria-expanded", String(open));
 }
-function showLegacyHistory(id) {
-  setHistoryLayoutMode(false);
-  pymoldState.active = false;
-  pymoldState.instance?.setActive(false);
-  replaceLocation(historyUrl(id, {legacy: true}));
-  const current = latest("navigation");
-  history().catch((error) => {
-    if (current()) message(byId("history-list"), error.message, true);
-  });
-  if (id) decisions.loadHistoryDetail(id);
-}
-function showLegacyQuestions() {
-  setQuestionsLayoutMode(false);
-  pymoldState.questionsActive = false;
-  const current = latest("questions");
-  questions.load().catch((error) => {
-    if (current()) message(byId("question-history-list"), error.message, true);
-  });
-}
-function showLegacyFeedback(id) {
-  setFeedbackLayoutMode(false);
-  pymoldState.feedbackActive = false;
-  pymoldState.feedbackInstance?.leave();
-  pymoldState.feedbackInstance?.setActive(false);
-  const current = latest("feedback");
-  feedbackList().catch((error) => {
-    if (current()) message(byId("feedback-list"), error.message, true);
-  });
-  if (id) governance.feedbackDetail(id);
-}
-function showLegacyCognition() {
-  setCognitionLayoutMode(false);
-  pymoldState.cognitionActive = false;
-  pymoldState.cognitionInstance?.leave();
-  pymoldState.cognitionInstance?.setActive(false);
-  const current = latest("cognition");
-  cognition().catch((error) => {
-    if (current()) message(byId("cognition-version"), error.message, true);
-  });
-}
-function showLegacyEvolution(id) {
-  setEvolutionLayoutMode(false);
-  pymoldState.evolutionActive = false;
-  pymoldState.evolutionInstance?.leave();
-  pymoldState.evolutionInstance?.setActive(false);
-  const current = latest("evolution");
-  proposals().catch((error) => {
-    if (current()) message(byId("proposal-list"), error.message, true);
-  });
-  if (id) governance.loadProposal(id);
-}
-function showLegacyMemory() {
-  setPymoldSimpleLayout("memory", false);
-  pymoldState.memoryActive = false;
-  pymoldState.memoryInstance?.leave();
-  pymoldState.memoryInstance?.setActive(false);
-}
-function showLegacyKnowledge() {
-  setPymoldSimpleLayout("knowledge", false);
-  pymoldState.knowledgeActive = false;
-  pymoldState.knowledgeInstance?.leave();
-  pymoldState.knowledgeInstance?.setActive(false);
-}
-function showLegacyEvaluation() {
-  setPymoldSimpleLayout("evaluation", false);
-  pymoldState.evaluationActive = false;
-  pymoldState.evaluationInstance?.leave();
-  pymoldState.evaluationInstance?.setActive(false);
-  const current = latest("evaluation");
-  evaluations().catch((error) => {
-    if (current()) message(byId("evaluation-list"), error.message, true);
-  });
-}
-function navigate(name, id, {legacy = false} = {}) {
+function navigate(name, id) {
   if (!byId("view-" + name)) return;
   readAloud.reset();
-  questions.leave();
   if (pymoldState.questionsActive && name !== "questions") {
     pymoldState.questionsInstance?.leave();
   }
@@ -806,7 +669,6 @@ function navigate(name, id, {legacy = false} = {}) {
     }
   }
   clearExtraPymoldLayouts(name);
-  governance.leave();
   leavePage();
   const current = latest("navigation");
   for (const node of document.querySelectorAll("[data-page]")) node.hidden = node.id !== "view-" + name;
@@ -825,16 +687,12 @@ function navigate(name, id, {legacy = false} = {}) {
     setFeedbackLayoutMode(false);
     setCognitionLayoutMode(false);
     setEvolutionLayoutMode(false);
-    if (legacy || pymoldState.failed) {
-      showLegacyHistory(id);
-      return;
-    }
     pymoldState.active = true;
     setHistoryLayoutMode(true);
     const activeRunId = id || pymoldState.instance?.getSelectedRunId() || "";
-    replaceLocation(historyUrl(activeRunId, {legacy: false}));
-    ensurePymoldHistory(id || "").catch(() => {
-      if (current() && pymoldState.active) showLegacyHistory(id);
+    replaceLocation(historyUrl(activeRunId));
+    ensurePymoldHistory(id || "").catch((error) => {
+      if (current() && pymoldState.active) showPymoldError("history", error);
     });
     return;
   }
@@ -846,14 +704,10 @@ function navigate(name, id, {legacy = false} = {}) {
     setCognitionLayoutMode(false);
     setEvolutionLayoutMode(false);
     replaceLocation("/?view=questions");
-    if (legacy || pymoldState.failed) {
-      showLegacyQuestions();
-      return;
-    }
     pymoldState.questionsActive = true;
     setQuestionsLayoutMode(true);
-    ensurePymoldQuestions().catch(() => {
-      if (current() && pymoldState.questionsActive) showLegacyQuestions();
+    ensurePymoldQuestions().catch((error) => {
+      if (current() && pymoldState.questionsActive) showPymoldError("questions", error);
     });
     return;
   }
@@ -866,14 +720,10 @@ function navigate(name, id, {legacy = false} = {}) {
     setCognitionLayoutMode(false);
     setEvolutionLayoutMode(false);
     replaceLocation(id ? "/?view=feedback&id=" + encodeURIComponent(id) : "/?view=feedback");
-    if (legacy || pymoldState.failed) {
-      showLegacyFeedback(id);
-      return;
-    }
     pymoldState.feedbackActive = true;
     setFeedbackLayoutMode(true);
-    ensurePymoldFeedback(id || "").catch(() => {
-      if (current() && pymoldState.feedbackActive) showLegacyFeedback(id);
+    ensurePymoldFeedback(id || "").catch((error) => {
+      if (current() && pymoldState.feedbackActive) showPymoldError("feedback", error);
     });
     return;
   }
@@ -886,14 +736,10 @@ function navigate(name, id, {legacy = false} = {}) {
     setFeedbackLayoutMode(false);
     setEvolutionLayoutMode(false);
     replaceLocation(id ? "/?view=cognition&id=" + encodeURIComponent(id) : "/?view=cognition");
-    if (legacy || pymoldState.failed) {
-      showLegacyCognition();
-      return;
-    }
     pymoldState.cognitionActive = true;
     setCognitionLayoutMode(true);
-    ensurePymoldCognition(id || "").catch(() => {
-      if (current() && pymoldState.cognitionActive) showLegacyCognition();
+    ensurePymoldCognition(id || "").catch((error) => {
+      if (current() && pymoldState.cognitionActive) showPymoldError("cognition", error);
     });
     return;
   }
@@ -906,14 +752,10 @@ function navigate(name, id, {legacy = false} = {}) {
     setFeedbackLayoutMode(false);
     setCognitionLayoutMode(false);
     replaceLocation(id ? "/?view=evolution&id=" + encodeURIComponent(id) : "/?view=evolution");
-    if (legacy || pymoldState.failed) {
-      showLegacyEvolution(id);
-      return;
-    }
     pymoldState.evolutionActive = true;
     setEvolutionLayoutMode(true);
-    ensurePymoldEvolution(id || "").catch(() => {
-      if (current() && pymoldState.evolutionActive) showLegacyEvolution(id);
+    ensurePymoldEvolution(id || "").catch((error) => {
+      if (current() && pymoldState.evolutionActive) showPymoldError("evolution", error);
     });
     return;
   }
@@ -927,16 +769,11 @@ function navigate(name, id, {legacy = false} = {}) {
     setCognitionLayoutMode(false);
     setEvolutionLayoutMode(false);
     replaceLocation("/?view=" + encodeURIComponent(name));
-    const fallback = name === "memory" ? showLegacyMemory : name === "knowledge" ? showLegacyKnowledge : showLegacyEvaluation;
     const ensure = name === "memory" ? ensurePymoldMemory : name === "knowledge" ? ensurePymoldKnowledge : ensurePymoldEvaluation;
-    if (legacy || pymoldState.failed) {
-      fallback();
-      return;
-    }
     pymoldState[name + "Active"] = true;
     setPymoldSimpleLayout(name, true);
-    ensure().catch(() => {
-      if (current() && pymoldState[name + "Active"]) fallback();
+    ensure().catch((error) => {
+      if (current() && pymoldState[name + "Active"]) showPymoldError(name, error);
     });
     return;
   }
@@ -958,18 +795,6 @@ function navigate(name, id, {legacy = false} = {}) {
   replaceLocation(name === "overview" ? "/" : "/?view=" + encodeURIComponent(name));
   if (loaders[name]) loaders[name]().catch((error) => {
     if (current()) message(byId(errors[name]), error.message, true);
-  });
-}
-byId("history-open-legacy")?.addEventListener("click", () => {
-  navigate("history", pymoldState.instance?.getSelectedRunId() || undefined, {legacy: true});
-});
-for (const name of ["feedback", "cognition", "evolution", "memory", "knowledge", "evaluation"]) {
-  byId(`${name}-open-legacy`)?.addEventListener("click", () => {
-    navigate(name, undefined, {legacy: true});
-  });
-  byId(`${name}-open-pymold`)?.addEventListener("click", () => {
-    pymoldState.failed = false;
-    navigate(name, undefined, {legacy: false});
   });
 }
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => navigate(button.dataset.view));
@@ -1014,28 +839,6 @@ bindForm("login-form", async () => {
   const auth = await api("/auth/login", {token});
   setCsrf(auth.csrf_token); openWorkspace();
 }, (error) => { setCsrf(null); byId("token").value = ""; status("login-status", error.message, "error"); });
-function searchResults(id, targetId, build, render, empty) {
-  const target = byId(targetId);
-  bindForm(id, async (form) => {
-    message(target, "正在查询…");
-    const [path, payload] = build(form);
-    const data = await api(path, payload);
-    resultList(target, data.matches, render, empty);
-  }, (error) => message(target, error.message, true));
-}
-searchResults("cognition-form", "cognition-results",
-  (form) => ["/cognition/search?query=" + encodeURIComponent(formValue(form, "query"))],
-  (parent, item) => detail(parent, item.heading + " · " + item.status, item.content), "没有匹配的认知章节。");
-searchResults("memory-form", "memory-results",
-  (form) => ["/memory?query=" + encodeURIComponent(formValue(form, "query")) +
-    (formValue(form, "kind") ? "&kind=" + encodeURIComponent(formValue(form, "kind")) : "")],
-  (parent, item) => {
-    row(parent, item.title, item.kind + " · " + (labels[item.status] || item.status) + " · " + item.source);
-    detail(parent, "查看正文 · " + item.occurred_on, item.body);
-  }, "没有匹配的记忆。");
-searchResults("knowledge-form", "knowledge-results", (form) => ["/knowledge/search", {query: formValue(form, "query")}],
-  (parent, item) => detail(parent, (item.filename || item.source_id) + (item.chunk_id ? " · " + item.chunk_id : ""),
-    item.text), "知识库可用，但没有匹配片段。");
 byId("refresh").addEventListener("click", system);
 byId("dev-sync-run").addEventListener("click", async () => {
   const button = byId("dev-sync-run");

@@ -6,7 +6,6 @@ import { checkSession, setUnauthorizedHandler } from "@/utils/api";
 
 const authState = ref("checking"); // "checking" | "authenticated" | "unauthorized" | "error"
 const authMessage = ref("");
-const selectedRunId = ref("");
 let redirectTimer = null;
 
 const buildLoginRedirectUrl = () => {
@@ -103,8 +102,8 @@ onBeforeUnmount(() => {
   </div>
 
   <!-- Authenticated PyMold Workspace -->
-  <AppShell v-else :selected-run-id="selectedRunId">
-    <DecisionHistoryView @select-run="(id) => (selectedRunId = id)" />
+  <AppShell v-else>
+    <DecisionHistoryView />
   </AppShell>
 </template>
 

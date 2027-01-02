@@ -1,6 +1,6 @@
-import {api, bindForm, latest, revisionKey, sessionGuard} from "./api.js";
+import {api, bindForm, revisionKey, sessionGuard} from "./api.js";
 import {createSpeakButton} from "./read-aloud.js";
-import {byId, checked, clear, detail, element, formValue, message, meta, mode, pill, resultList,
+import {byId, checked, clear, detail, element, formValue, meta, mode, pill, resultList,
         row, rowButton, short, status, time} from "./ui.js";
 
 function cleanForSpeech(text) {
@@ -38,7 +38,7 @@ function splitListLine(line) {
 }
 
 export function createDecisions(navigate, readAloud = null) {
-  const state = {historyRun: null, next: null, abort: null};
+  const state = {abort: null};
   const sourceNames = {cognition: "认知", memory: "记忆", knowledge: "知识", web_search: "联网搜索"};
   function webSearchNote(source) {
     if (source.status === "empty") return "没有找到相关网页。";
@@ -264,39 +264,6 @@ export function createDecisions(navigate, readAloud = null) {
     });
     return form;
   }
-  async function history(offset = 0) {
-    const current = latest("history-list");
-    if (!state.historyRun) message(byId("history-detail"), "选择一条运行查看详情。");
-    const target = byId("history-list");
-    message(target, "正在读取历史…");
-    try {
-      const result = await api("/decisions?limit=20&offset=" + offset);
-      if (!current()) return;
-      resultList(target, result.runs, (node, item) => rowButton(node, mode(item.mode),
-        time(item.created_at) + " · " + short(item.run_id), () => loadHistoryDetail(item.run_id)), "没有已保存的决策。");
-      state.next = result.next_offset;
-      byId("history-next").hidden = state.next === null;
-    } catch (error) { if (current()) message(target, error.message, true); }
-  }
-  async function loadHistoryDetail(id) {
-    const current = latest("history-detail");
-    state.historyRun = null;
-    byId("history-feedback").replaceChildren();
-    const target = byId("history-detail");
-    message(target, "正在读取运行详情…");
-    try {
-      const result = await api("/decisions/" + id);
-      if (!current()) return;
-      judgment(target, result);
-      state.historyRun = id;
-      showFeedback(byId("history-feedback"), id);
-      if (window.location.pathname === "/history/legacy") {
-        try {
-          window.history.replaceState({}, "", "/history/legacy?run_id=" + encodeURIComponent(id));
-        } catch (_) { /* ignore history restrictions */ }
-      }
-    } catch (error) { if (current()) message(target, error.message, true); }
-  }
   function showDecisionResult(result) {
     byId("decision-result-panel").hidden = false;
     judgment(byId("decision-result"), result);
@@ -371,22 +338,16 @@ export function createDecisions(navigate, readAloud = null) {
     status("decision-status", text, "error");
   });
   byId("cancel-decision").addEventListener("click", () => state.abort?.abort());
-  byId("history-next").addEventListener("click", () => history(state.next ?? 0));
-  byId("history-open-pymold")?.addEventListener("click", () => {
-    navigate("history", state.historyRun || undefined, {legacy: false});
-  });
 
   function reset() {
     state.abort?.abort();
     state.abort = null;
-    state.historyRun = state.next = null;
     status("decision-status", "");
     status("decision-save-status", "");
     byId("cancel-decision").hidden = true;
     byId("decision-options").open = true;
     byId("decision-result-panel").hidden = true;
-    for (const id of ["decision-result", "decision-result-actions", "decision-feedback", "history-feedback"]) clear(byId(id));
-    byId("history-next").hidden = true;
+    for (const id of ["decision-result", "decision-result-actions", "decision-feedback"]) clear(byId(id));
   }
-  return {history, loadHistoryDetail, renderHistoryList, reset};
+  return {renderHistoryList, reset};
 }

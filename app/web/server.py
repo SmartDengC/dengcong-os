@@ -283,12 +283,11 @@ async def until_disconnect(request, awaitable):
 STATIC_FILES = {
     "/": ("index.html", "text/html"),
     "/history": ("index.html", "text/html"),
-    "/history/legacy": ("index.html", "text/html"),
     "/static/workbench.css": ("workbench.css", "text/css"),
     "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
     **{f"/static/{name}.js": (f"{name}.js", "text/javascript") for name in (
-        "workbench", "workspace", "api", "ui", "decisions", "governance", "evaluation",
-        "read-aloud", "questions", "model-config",
+        "workbench", "workspace", "api", "ui", "decisions", "evaluation",
+        "read-aloud", "model-config",
     )},
 }
 PUBLIC = {*STATIC_FILES, "/health/live", "/api/v1/auth/challenge", "/api/v1/auth/login"}

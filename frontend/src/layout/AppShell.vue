@@ -1,11 +1,7 @@
 <script setup>
-import { computed, ref } from "vue";
+import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { logoutSession } from "@/utils/api";
-
-const props = defineProps({
-  selectedRunId: { type: String, default: "" },
-});
 
 const collapsed = ref(false);
 const loggingOut = ref(false);
@@ -38,13 +34,6 @@ const navGroups = [
     ],
   },
 ];
-
-const legacyUrl = computed(() => {
-  if (props.selectedRunId) {
-    return `/history/legacy?run_id=${encodeURIComponent(props.selectedRunId)}`;
-  }
-  return "/history/legacy";
-});
 
 const navigateHref = (href, active) => {
   if (active) return;
@@ -123,15 +112,6 @@ const handleLogout = async () => {
         </div>
 
         <div class="flex items-center gap-2">
-          <a
-            :href="legacyUrl"
-            class="mold-legacy-link"
-            data-testid="switch-legacy-link"
-          >
-            <el-icon :size="14"><Back /></el-icon>
-            <span>切换旧版</span>
-          </a>
-
           <el-button
             size="small"
             plain
@@ -338,27 +318,6 @@ const handleLogout = async () => {
 .mold-layout-badge.is-neutral {
   background: var(--mold-surface-hover);
   color: var(--mold-text-secondary);
-}
-
-.mold-legacy-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border-radius: 7px;
-  border: 1px solid var(--mold-border);
-  background: var(--mold-surface);
-  color: var(--mold-text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  text-decoration: none;
-  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
-}
-
-.mold-legacy-link:hover {
-  border-color: var(--mold-primary-border);
-  background: var(--mold-primary-soft);
-  color: var(--mold-primary);
 }
 
 .mold-content {

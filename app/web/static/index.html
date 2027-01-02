@@ -213,31 +213,6 @@
           <div id="pymold-questions-loading" class="panel empty" role="status">正在加载提问记录视图…</div>
           <div id="pymold-questions-mount" class="pymold-questions-mount"></div>
         </div>
-        <div id="questions-legacy-wrap" hidden>
-          <div class="page-heading">
-            <h1>提问记录</h1>
-            <p>检索、复制、编辑或清理历史提问。</p>
-          </div>
-          <section class="panel">
-            <form id="question-history-search" class="question-search">
-              <label>关键词<input name="q" type="search" maxlength="250" placeholder="搜索问题正文"></label>
-              <label>每页<select name="limit">
-                <option value="10">10 条</option>
-                <option value="20" selected>20 条</option>
-                <option value="50">50 条</option>
-                <option value="100">100 条</option>
-              </select></label>
-              <button class="primary" type="submit">搜索</button>
-            </form>
-            <p id="question-history-status" class="status" role="status"></p>
-            <div id="question-history-list" class="list"></div>
-            <div class="actions">
-              <button id="question-history-prev" class="subtle" type="button" hidden>上一页</button>
-              <span id="question-history-page" class="metadata" hidden></span>
-              <button id="question-history-next" class="subtle" type="button" hidden>下一页</button>
-            </div>
-          </section>
-        </div>
       </section>
 
       <section id="view-history" data-page hidden>
@@ -248,31 +223,9 @@
               <span class="pymold-badge is-primary">LR-SPLIT</span>
               <span class="pymold-badge is-neutral">PyMold Vue 3</span>
             </div>
-            <button id="history-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
           <div id="pymold-history-loading" class="panel empty" role="status">正在加载决策历史视图…</div>
           <div id="pymold-history-mount" class="pymold-history-mount"></div>
-        </div>
-        <div id="history-legacy-wrap" hidden>
-          <div class="page-heading page-heading-row">
-            <div>
-              <h1>决策历史（旧版回退）</h1>
-              <p>查看已保存的决策结果、证据快照并补充本人反馈。</p>
-            </div>
-            <button id="history-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
-          </div>
-          <div class="columns">
-            <section class="panel">
-              <h2>已保存运行</h2>
-              <div id="history-list" class="list"></div>
-              <button id="history-next" class="subtle" type="button" hidden>下一页</button>
-            </section>
-            <section class="panel">
-              <h2>运行详情</h2>
-              <div id="history-detail" class="empty">选择一条运行查看详情。</div>
-              <div id="history-feedback"></div>
-            </section>
-          </div>
         </div>
       </section>
 
@@ -299,48 +252,9 @@
               <span class="pymold-badge is-primary">LR-SPLIT</span>
               <span class="pymold-badge is-neutral">PyMold Vue 3</span>
             </div>
-            <button id="feedback-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
           <div id="pymold-feedback-loading" class="panel empty" role="status">正在加载反馈管理视图…</div>
           <div id="pymold-feedback-mount" class="pymold-feedback-mount"></div>
-        </div>
-        <div id="feedback-legacy-wrap" hidden>
-          <div class="page-heading page-heading-row">
-            <div>
-              <h1>反馈管理</h1>
-              <p>检索本人反馈并按需发起认知分析。</p>
-            </div>
-            <button id="feedback-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
-          </div>
-          <div class="columns">
-            <section class="panel">
-              <form id="feedback-search" class="form-stack">
-                <label>关键词<input name="q" maxlength="250" placeholder="搜索反馈标题或正文"></label>
-                <label>分析状态<select name="status">
-                  <option value="">全部</option><option value="unanalysed">未分析</option>
-                  <option value="queued">排队中</option><option value="running">分析中</option>
-                  <option value="candidate">已生成候选</option><option value="no_change">无需修改</option>
-                  <option value="insufficient_evidence">证据不足</option><option value="failed">分析失败</option>
-                  <option value="interrupted">分析中断</option>
-                </select></label>
-                <button class="primary" type="submit">搜索反馈</button>
-              </form>
-              <div id="feedback-list" class="list separated"></div>
-              <div class="actions">
-                <button id="feedback-prev" type="button" class="subtle" hidden>上一页</button>
-                <button id="feedback-next" type="button" class="subtle" hidden>下一页</button>
-              </div>
-            </section>
-            <section class="panel">
-              <h2>反馈详情</h2>
-              <div id="feedback-detail" class="empty">选择一条反馈。</div>
-              <form id="analysis-form" class="form-stack separated" hidden>
-                <label class="check"><input name="authorize" type="checkbox" required>允许将反馈及关联证据发送给已配置模型</label>
-                <button id="start-analysis" type="submit" class="primary">分析反馈</button>
-              </form>
-              <p id="analysis-status" class="status" role="status"></p>
-            </section>
-          </div>
         </div>
       </section>
 
@@ -352,36 +266,9 @@
               <span class="pymold-badge is-primary">LR-SPLIT</span>
               <span class="pymold-badge is-neutral">PyMold Vue 3</span>
             </div>
-            <button id="cognition-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
           <div id="pymold-cognition-loading" class="panel empty" role="status">正在加载个人认知视图…</div>
           <div id="pymold-cognition-mount" class="pymold-cognition-mount"></div>
-        </div>
-        <div id="cognition-legacy-wrap" hidden>
-          <div class="page-heading page-heading-row">
-            <div>
-              <h1>个人认知</h1>
-              <p>查看正式生效版本、历史记录并检索章节内容。</p>
-            </div>
-            <button id="cognition-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
-          </div>
-          <div class="columns">
-            <section class="panel">
-              <h2>当前正式版本</h2>
-              <div id="cognition-version"></div>
-              <h3>版本历史</h3>
-              <div id="version-list" class="list"></div>
-              <div id="version-detail"></div>
-            </section>
-            <section class="panel">
-              <h2>检索认知</h2>
-              <form id="cognition-form" class="inline-form">
-                <label>关键词<input name="query" maxlength="250" required placeholder="输入要检索的认知主题"></label>
-                <button class="primary" type="submit">查询</button>
-              </form>
-              <div id="cognition-results"></div>
-            </section>
-          </div>
         </div>
       </section>
 
@@ -393,52 +280,9 @@
               <span class="pymold-badge is-primary">LR-SPLIT</span>
               <span class="pymold-badge is-neutral">PyMold Vue 3</span>
             </div>
-            <button id="evolution-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
           <div id="pymold-evolution-loading" class="panel empty" role="status">正在加载认知进化视图…</div>
           <div id="pymold-evolution-mount" class="pymold-evolution-mount"></div>
-        </div>
-        <div id="evolution-legacy-wrap" hidden>
-          <div class="page-heading page-heading-row">
-            <div>
-              <h1>认知进化</h1>
-              <p>审核、预览差异、发布及确认生效均需本人独立授权。</p>
-            </div>
-            <div class="actions">
-              <button id="evolution-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
-              <button id="recovery-open" type="button" class="subtle">待生效版本与恢复</button>
-            </div>
-          </div>
-          <div class="columns">
-            <section class="panel">
-              <h2>候选规则</h2>
-              <label class="filter">状态<select id="proposal-filter"><option value="">全部</option><option>pending_review</option><option>approved_pending_publication</option><option>published</option><option>rejected</option><option>stale</option></select></label>
-              <div id="proposal-list" class="list"></div>
-            </section>
-            <section class="panel">
-              <h2>候选与审核记录</h2>
-              <div id="proposal-detail" class="empty">选择候选查看正文与审核记录。</div>
-              <form id="review-form" class="form-stack separated" hidden>
-                <label>审核决定<select name="decision" required>
-                  <option value="">请选择</option><option value="approve">批准</option><option value="reject">拒绝</option>
-                </select></label>
-                <label>本人审核理由<textarea name="reason" maxlength="1000" required></textarea></label>
-                <label>治理凭证<input name="credential" type="password" maxlength="128" autocomplete="off" required></label>
-                <button class="primary" type="submit">提交审核</button>
-              </form>
-              <button id="preview" class="subtle" type="button" hidden>查看发布差异</button>
-              <div id="proposal-diff"></div>
-              <form id="publication-form" class="form-stack separated" hidden>
-                <label>输入确认文本 <strong id="confirmation-phrase" class="code"></strong>
-                  <input name="confirmation" maxlength="100" autocomplete="off" required></label>
-                <label>本人操作理由<textarea name="reason" maxlength="1000" required></textarea></label>
-                <label>治理凭证<input name="credential" type="password" maxlength="128" autocomplete="off" required></label>
-                <button id="confirm-publication" class="primary" type="submit">确认发布</button>
-              </form>
-              <p id="governance-status" class="status" role="status"></p>
-              <div id="publication-result"></div>
-            </section>
-          </div>
         </div>
       </section>
 
@@ -450,27 +294,9 @@
               <span class="pymold-badge is-primary">LR-SPLIT</span>
               <span class="pymold-badge is-neutral">PyMold Vue 3</span>
             </div>
-            <button id="memory-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
           <div id="pymold-memory-loading" class="panel empty" role="status">正在加载长期记忆视图…</div>
           <div id="pymold-memory-mount" class="pymold-memory-mount"></div>
-        </div>
-        <div id="memory-legacy-wrap" hidden>
-          <div class="page-heading page-heading-row">
-            <div>
-              <h1>长期记忆</h1>
-              <p>历史决定和未审核反馈均作为证据展示。</p>
-            </div>
-            <button id="memory-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
-          </div>
-          <section class="panel">
-            <form id="memory-form" class="inline-form">
-              <label>关键词<input name="query" required maxlength="250" placeholder="搜索历史决策、经历或反馈"></label>
-              <label>记录类型<select name="kind"><option value="">全部</option><option value="decision">历史决策</option><option value="experience">经历</option><option value="feedback">反馈</option></select></label>
-              <button class="primary" type="submit">查询</button>
-            </form>
-            <div id="memory-results"></div>
-          </section>
         </div>
       </section>
 
@@ -482,26 +308,9 @@
               <span class="pymold-badge is-primary">LR-SPLIT</span>
               <span class="pymold-badge is-neutral">PyMold Vue 3</span>
             </div>
-            <button id="knowledge-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
           <div id="pymold-knowledge-loading" class="panel empty" role="status">正在加载知识检索视图…</div>
           <div id="pymold-knowledge-mount" class="pymold-knowledge-mount"></div>
-        </div>
-        <div id="knowledge-legacy-wrap" hidden>
-          <div class="page-heading page-heading-row">
-            <div>
-              <h1>知识检索</h1>
-              <p>输入问题或关键词后检索已启用的知识源。</p>
-            </div>
-            <button id="knowledge-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
-          </div>
-          <section class="panel">
-            <form id="knowledge-form" class="inline-form">
-              <label>查询<input name="query" required maxlength="2000" placeholder="输入问题或关键词"></label>
-              <button class="primary" type="submit">检索</button>
-            </form>
-            <div id="knowledge-results"></div>
-          </section>
         </div>
       </section>
 
@@ -513,38 +322,9 @@
               <span class="pymold-badge is-primary">LR-SPLIT</span>
               <span class="pymold-badge is-neutral">PyMold Vue 3</span>
             </div>
-            <button id="evaluation-open-legacy" class="subtle" type="button">切换旧版</button>
           </div>
           <div id="pymold-evaluation-loading" class="panel empty" role="status">正在加载认知评估视图…</div>
           <div id="pymold-evaluation-mount" class="pymold-evaluation-mount"></div>
-        </div>
-        <div id="evaluation-legacy-wrap" hidden>
-          <div class="page-heading page-heading-row">
-            <div>
-              <h1>认知评估</h1>
-              <p>查看已完成评估的聚合指标。评估执行、标签确认和评分保留在本地 CLI。</p>
-            </div>
-            <button id="evaluation-open-pymold" class="subtle" type="button">切换到新版 (PyMold)</button>
-          </div>
-          <div class="columns">
-            <section class="panel">
-              <h2>评估运行</h2>
-              <div id="evaluation-list" class="list"></div>
-            </section>
-            <section class="panel">
-              <h2>评估报告</h2>
-              <div id="evaluation-detail" class="empty">选择一条运行查看覆盖率和分母。</div>
-            </section>
-          </div>
-          <section class="panel separated-panel">
-            <h2>版本 A/B 比较</h2>
-            <form id="compare-form" class="inline-form">
-              <label>运行 A<select name="a" required><option value="">选择运行</option></select></label>
-              <label>运行 B<select name="b" required><option value="">选择运行</option></select></label>
-              <button class="primary" type="submit">比较</button>
-            </form>
-            <div id="compare-detail"></div>
-          </section>
         </div>
       </section>
 
